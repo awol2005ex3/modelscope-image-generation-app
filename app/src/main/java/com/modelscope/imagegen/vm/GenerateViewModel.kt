@@ -1,0 +1,461 @@
+package com.modelscope.imagegen.vm
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.modelscope.imagegen.data.ApiException
+import com.modelscope.imagegen.data.AppServices
+import com.modelscope.imagegen.data.GalleryItem
+import com.modelscope.imagegen.data.GenerateParams
+import com.modelscope.imagegen.data.LoraItem
+import com.modelscope.imagegen.data.ModelItem
+import com.modelscope.imagegen.data.ModelScopeApi
+import com.modelscope.imagegen.data.TaskInfo
+import com.modelscope.imagegen.log.LogStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class UiState(
+    val loggedIn: Boolean = false,
+    val params: GenerateParams = GenerateParams(),
+    val ckptList: List<ModelItem> = emptyList(),
+    val loraList: List<ModelItem> = emptyList(),
+    val loadingModels: Boolean = false,
+    val submitting: Boolean = false,
+    val task: TaskInfo? = null,
+    val resultImages: List<String> = emptyList(),
+    val lastError: String? = null,
+    val info: String? = null,
+    val gallery: List<GalleryItem> = emptyList(),
+    val galleryLoading: Boolean = false,
+    val galleryHasMore: Boolean = false,
+    val sdVersions: List<Pair<String, String>> = emptyList()
+)
+
+class GenerateViewModel : ViewModel() {
+
+    private val session get() = AppServices.session
+    private val paramsStore get() = AppServices.params
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var pollJob: Job? = null
+    private var trackedTaskId: String? = null
+    private var imageConfig: JSONObject? = null
+
+    init {
+        refreshLoginState()
+        restoreParams()
+        loadDefaultTemplate()
+        if (session.isLoggedIn) {
+            loadModels("Checkpoint", "")
+            resumeRunningTask()
+        }
+    }
+
+    fun refreshLoginState() {
+        _state.update { it.copy(loggedIn = session.isLoggedIn) }
+    }
+
+    fun onLoginResult() {
+        refreshLoginState()
+        loadModels("Checkpoint", "")
+        restoreFromHistoryIfNeeded()
+        resumeRunningTask()
+    }
+
+    fun onLogout() {
+        session.clear()
+        _state.update { it.copy(loggedIn = false) }
+    }
+
+    // ---------- 参数 ----------
+
+    fun updateParams(transform: (GenerateParams) -> GenerateParams) {
+        _state.update { it.copy(params = transform(it.params)) }
+    }
+
+    /** 任何影响生成的表单变更都要调用，保证「切走回来不丢参数」 */
+    fun persistParams() = paramsStore.save(_state.value.params)
+
+    private fun restoreParams() {
+        val local = paramsStore.load()
+        if (local != null) {
+            _state.update { it.copy(params = local) }
+            LogStore.i(TAG, "使用本地保存的上次参数")
+        } else {
+            LogStore.i(TAG, "本地无参数，登录后从历史记录还原")
+            if (session.isLoggedIn) restoreFromHistoryIfNeeded()
+        }
+    }
+
+    private fun restoreFromHistoryIfNeeded() {
+        if (paramsStore.hasSaved() && _state.value.params.checkpointVersionId != 0L) return
+        viewModelScope.launch {
+            try {
+                val (records, _) = withContext(Dispatchers.IO) { ModelScopeApi.history(1, 1, session) }
+                val first = records.firstOrNull() ?: return@launch
+                val detail = withContext(Dispatchers.IO) { ModelScopeApi.imageDetail(first, session) }
+                if (detail == null) return@launch
+                val p = ModelScopeApi.paramsFromDetail(detail) ?: return@launch
+                _state.update { it.copy(params = p, info = "已自动带入上次绘图参数") }
+                paramsStore.save(p)
+                LogStore.i(TAG, "从服务端历史还原参数: ckpt=${p.checkpointVersionId} loras=${p.loras.size}")
+            } catch (t: Exception) {
+                LogStore.w(TAG, "服务端参数还原失败: ${t.message}")
+            }
+        }
+    }
+
+    /** 加载公开默认配置，得到各 SD 版本的默认参数与尺寸 */
+    private fun loadDefaultTemplate() {
+        viewModelScope.launch {
+            try {
+                val image = withContext(Dispatchers.IO) { ModelScopeApi.defaultTemplate(session) }
+                if (image == null) return@launch
+                imageConfig = image
+                val versions = ArrayList<Pair<String, String>>()
+                val arr = image.optJSONArray("supportSDVersionList") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val value = o.optString("value")
+                    if (value.isNotBlank()) versions.add(value to o.optString("label"))
+                }
+                _state.update { it.copy(sdVersions = versions) }
+                LogStore.i(TAG, "默认配置加载完成: ${versions.size} 个 SD 版本")
+            } catch (t: Exception) {
+                LogStore.w(TAG, "默认配置加载失败: ${t.message}")
+            }
+        }
+    }
+
+    /** 从默认配置中找 SD 版本对应的 basicDiffusionArgs */
+    private fun defaultsFor(subVersion: String): JSONObject? {
+        if (subVersion.isBlank()) return null
+        val arr = imageConfig?.optJSONArray("supportSDVersionList") ?: return null
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("value") == subVersion) {
+                return o.optJSONObject("defaultParams")?.optJSONObject("basicDiffusionArgs")
+            }
+        }
+        return null
+    }
+
+    /** 套用官方默认参数到当前 params（纯函数，不触碰 StateFlow） */
+    private fun withSdDefaults(p: GenerateParams, subVersion: String): GenerateParams {
+        val basic = defaultsFor(subVersion) ?: return p.copy(sdVersion = subVersion)
+        return p.copy(
+            sdVersion = subVersion,
+            width = intOf(basic.opt("width"), p.width),
+            height = intOf(basic.opt("height"), p.height),
+            steps = intOf(basic.opt("numInferenceSteps"), p.steps),
+            cfgScale = doubleOf(basic.opt("guidanceScale"), p.cfgScale),
+            basicExtras = ModelScopeApi.copy(basic)
+        )
+    }
+
+    /** 选择底模后按 SD 版本套用官方默认参数 */
+    private fun applySdDefaults(subVersion: String) {
+        updateParams { withSdDefaults(it, subVersion) }
+        persistParams()
+    }
+
+    // ---------- 模型 ----------
+
+    fun loadModels(type: String, keyword: String) {
+        if (!session.isLoggedIn) return
+        viewModelScope.launch {
+            _state.update { it.copy(loadingModels = true) }
+            try {
+                val list = withContext(Dispatchers.IO) { ModelScopeApi.modelList(keyword, type, session) }
+                var defaultedParams: GenerateParams? = null
+                if (type == "Checkpoint" && _state.value.params.checkpointVersionId == 0L && list.isNotEmpty()) {
+                    val def = list.first()
+                    var p = _state.value.params.copy(
+                        checkpointVersionId = def.versionId,
+                        checkpointName = def.displayLabel,
+                        checkpointModelUrl = def.modelUrl
+                    )
+                    p = withSdDefaults(p, def.sdSubVersion.ifBlank { def.sdVersion })
+                    paramsStore.save(p)
+                    defaultedParams = p
+                }
+                _state.update { s ->
+                    when {
+                        type == "Checkpoint" && defaultedParams != null ->
+                            s.copy(ckptList = list, params = defaultedParams!!, loadingModels = false)
+                        type == "Checkpoint" -> s.copy(ckptList = list, loadingModels = false)
+                        else -> s.copy(loraList = list, loadingModels = false)
+                    }
+                }
+                LogStore.i(TAG, "模型列表 $type '$keyword' -> ${list.size}")
+            } catch (t: Exception) {
+                LogStore.e(TAG, "模型列表加载失败 $type", t)
+                _state.update {
+                    it.copy(loadingModels = false, lastError = "模型列表加载失败: ${t.message}")
+                }
+            }
+        }
+    }
+
+    fun selectCheckpoint(item: ModelItem) {
+        updateParams {
+            it.copy(
+                checkpointVersionId = item.versionId,
+                checkpointName = item.displayLabel,
+                checkpointModelUrl = item.modelUrl
+            )
+        }
+        applySdDefaults(item.sdSubVersion.ifBlank { item.sdVersion })
+        persistParams()
+        LogStore.i(TAG, "选择底模 ${item.displayLabel} id=${item.versionId}")
+    }
+
+    fun addLora(item: ModelItem) {
+        val cur = _state.value.params.loras
+        if (cur.any { it.versionId == item.versionId }) {
+            _state.update { it.copy(info = "LoRA 已存在: ${item.name}") }
+            return
+        }
+        updateParams {
+            it.copy(
+                loras = cur + LoraItem(
+                    versionId = item.versionId,
+                    name = item.name,
+                    versionName = item.versionName,
+                    weight = 0.6f,
+                    triggerWords = item.triggerWords,
+                    cover = item.cover,
+                    modelUrl = item.modelUrl
+                )
+            )
+        }
+        persistParams()
+        LogStore.i(TAG, "添加 LoRA ${item.name} id=${item.versionId}")
+    }
+
+    fun removeLora(index: Int) {
+        val cur = _state.value.params.loras.toMutableList()
+        if (index in cur.indices) {
+            val removed = cur.removeAt(index)
+            updateParams { it.copy(loras = cur) }
+            persistParams()
+            LogStore.i(TAG, "移除 LoRA ${removed.name}")
+        }
+    }
+
+    fun updateLoraWeight(index: Int, weight: Float) {
+        val cur = _state.value.params.loras.toMutableList()
+        if (index in cur.indices) {
+            cur[index] = cur[index].copy(weight = weight)
+            updateParams { it.copy(loras = cur) }
+        }
+    }
+
+    // ---------- 提交 / 轮询 ----------
+
+    fun submit() {
+        val p = _state.value.params
+        if (!session.isLoggedIn) {
+            _state.update { it.copy(lastError = "请先登录魔搭") }
+            return
+        }
+        if (p.prompt.isBlank()) {
+            _state.update { it.copy(lastError = "请输入提示词") }
+            return
+        }
+        if (p.checkpointVersionId == 0L) {
+            _state.update { it.copy(lastError = "请选择底模") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(submitting = true, lastError = null, resultImages = emptyList()) }
+            persistParams()
+            try {
+                val payload = ModelScopeApi.buildTxt2ImgPayload(p)
+                LogStore.i(
+                    TAG, "提交生图: ckpt=${p.checkpointVersionId} ${p.width}x${p.height} " +
+                        "steps=${p.steps} cfg=${p.cfgScale} seed=${p.seed} count=${p.imgCount} loras=${p.loras.size}"
+                )
+                val taskId = withContext(Dispatchers.IO) { ModelScopeApi.submit(payload, session) }
+                _state.update { it.copy(submitting = false, info = "任务已提交: $taskId") }
+                paramsStore.lastTaskId = taskId
+                watchTask(taskId)
+            } catch (t: Exception) {
+                LogStore.e(TAG, "提交失败", t)
+                _state.update { it.copy(submitting = false, lastError = "提交失败: ${t.message}") }
+            }
+        }
+    }
+
+    /** app 重启后恢复对进行中任务的跟踪 */
+    fun resumeRunningTask() {
+        val id = paramsStore.lastTaskId
+        if (id.isBlank() || !session.isLoggedIn) return
+        viewModelScope.launch {
+            try {
+                val task = withContext(Dispatchers.IO) { ModelScopeApi.taskStatus(id, session) }
+                if (!task.isFinished) {
+                    LogStore.i(TAG, "恢复任务跟踪 $id status=${task.status}")
+                    watchTask(id)
+                } else if (task.isSucceed && task.imageUrls.isNotEmpty()) {
+                    _state.update { it.copy(resultImages = task.imageUrls) }
+                }
+            } catch (t: Exception) {
+                LogStore.w(TAG, "恢复任务失败: ${t.message}")
+            }
+        }
+    }
+
+    fun watchTask(taskId: String) {
+        pollJob?.cancel()
+        trackedTaskId = taskId
+        pollJob = viewModelScope.launch {
+            LogStore.i(TAG, "开始轮询任务 $taskId (5s/次)")
+            var failCount = 0
+            while (trackedTaskId == taskId && isActive) {
+                try {
+                    val task = withContext(Dispatchers.IO) { ModelScopeApi.taskStatus(taskId, session) }
+                    failCount = 0
+                    _state.update { it.copy(task = task) }
+                    if (task.isFinished) {
+                        if (task.isSucceed && task.imageUrls.isNotEmpty()) {
+                            _state.update {
+                                it.copy(
+                                    task = null,
+                                    resultImages = task.imageUrls,
+                                    info = "生成完成，共 ${task.imageUrls.size} 张"
+                                )
+                            }
+                            LogStore.i(TAG, "任务完成 $taskId 图片数=${task.imageUrls.size}")
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    task = null,
+                                    lastError = when (task.status) {
+                                        "FAILED" -> "生成失败: ${task.detail.ifBlank { "请查看日志" }}"
+                                        "CANCELED" -> "任务已取消"
+                                        else -> "任务已结束但未返回图片"
+                                    }
+                                )
+                            }
+                        }
+                        paramsStore.lastTaskId = ""
+                        break
+                    }
+                } catch (e: ApiException) {
+                    if (e.code == 401) {
+                        _state.update {
+                            it.copy(task = null, loggedIn = false, lastError = "登录失效，请重新登录")
+                        }
+                        break
+                    }
+                    failCount++
+                    LogStore.w(TAG, "轮询失败($failCount): ${e.message}")
+                    if (failCount >= 10) {
+                        _state.update { it.copy(task = null, lastError = "进度查询失败: ${e.message}") }
+                        break
+                    }
+                } catch (t: Exception) {
+                    failCount++
+                    LogStore.w(TAG, "轮询网络错误($failCount): ${t.message}")
+                    if (failCount >= 10) {
+                        _state.update { it.copy(task = null, lastError = "进度查询失败: ${t.message}") }
+                        break
+                    }
+                }
+                delay(5000)
+            }
+        }
+    }
+
+    // ---------- 图库 / 历史参数加载 ----------
+
+    fun loadGallery(reset: Boolean = true) {
+        if (!session.isLoggedIn) {
+            _state.update { it.copy(lastError = "请先登录") }
+            return
+        }
+        if (_state.value.galleryLoading) return
+        val page = if (reset) 1 else _state.value.gallery.size / 10 + 1
+        viewModelScope.launch {
+            _state.update { it.copy(galleryLoading = true) }
+            try {
+                val (list, totalPage) = withContext(Dispatchers.IO) { ModelScopeApi.history(page, 10, session) }
+                _state.update { s ->
+                    s.copy(
+                        gallery = if (reset) list else s.gallery + list,
+                        galleryHasMore = page < totalPage,
+                        galleryLoading = false
+                    )
+                }
+                LogStore.i(TAG, "图库 page=$page -> ${list.size} 条")
+            } catch (t: Exception) {
+                LogStore.e(TAG, "图库加载失败", t)
+                _state.update { it.copy(galleryLoading = false, lastError = "图库加载失败: ${t.message}") }
+            }
+        }
+    }
+
+    /** 把某张历史图的完整参数灌回表单（含 6 个 LoRA 权重） */
+    fun loadParamsFromHistory(item: GalleryItem) {
+        viewModelScope.launch {
+            try {
+                val detail = withContext(Dispatchers.IO) { ModelScopeApi.imageDetail(item, session) }
+                if (detail == null) {
+                    _state.update { it.copy(lastError = "该记录没有可加载的参数") }
+                    return@launch
+                }
+                val p = ModelScopeApi.paramsFromDetail(detail)
+                if (p == null) {
+                    _state.update { it.copy(lastError = "参数解析失败，请查看日志") }
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        params = p.copy(
+                            checkpointName = p.checkpointName.ifBlank {
+                                it.ckptList.firstOrNull { c -> c.versionId == p.checkpointVersionId }
+                                    ?.displayLabel ?: ""
+                            }
+                        ),
+                        info = "已加载历史参数（LoRA ${p.loras.size} 个）",
+                        resultImages = listOfNotNull(item.url.ifBlank { null })
+                    )
+                }
+                persistParams()
+                LogStore.i(TAG, "历史参数已加载: ckpt=${p.checkpointVersionId} loras=${p.loras.size}")
+            } catch (t: Exception) {
+                LogStore.e(TAG, "历史参数加载失败", t)
+                _state.update { it.copy(lastError = "参数加载失败: ${t.message}") }
+            }
+        }
+    }
+
+    fun clearError() = _state.update { it.copy(lastError = null, info = null) }
+
+    companion object {
+        private const val TAG = "VM"
+
+        private fun intOf(v: Any?, def: Int): Int = when (v) {
+            is Number -> v.toInt()
+            else -> def
+        }
+
+        private fun doubleOf(v: Any?, def: Double): Double = when (v) {
+            is Number -> v.toDouble()
+            else -> def
+        }
+    }
+}

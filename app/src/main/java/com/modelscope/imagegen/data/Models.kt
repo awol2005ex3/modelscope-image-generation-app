@@ -1,0 +1,170 @@
+package com.modelscope.imagegen.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 模型（底模/LoRA）列表项 —— 来自 /api/v1/muse/model/list */
+data class ModelItem(
+    val versionId: Long,
+    val modelId: Long,
+    val name: String,
+    val versionName: String,
+    val modelUrl: String,
+    val cover: String,
+    val triggerWords: String,
+    val sdVersion: String,
+    val sdSubVersion: String
+) {
+    val displayLabel: String get() = if (versionName.isBlank()) name else "$name ($versionName)"
+
+    companion object {
+        fun fromJson(o: JSONObject): ModelItem {
+            val m = o.optJSONObject("model") ?: JSONObject()
+            val v = o.optJSONObject("modelVersion") ?: JSONObject()
+            val covers = v.optJSONArray("firstCoverImage") ?: o.optJSONArray("coverImages")
+            val cover = covers?.optJSONObject(0)?.optString("url") ?: ""
+            return ModelItem(
+                versionId = v.optLong("id"),
+                modelId = m.optLong("id"),
+                name = m.optString("showName").ifBlank { m.optString("modelName") },
+                versionName = v.optString("name").ifBlank { v.optString("versionName") },
+                modelUrl = v.optString("modelUrl"),
+                cover = cover,
+                triggerWords = triggerWordsOf(v.opt("triggerWords")),
+                sdVersion = v.optString("stableDiffusionVersion"),
+                sdSubVersion = v.optString("stableDiffusionSubVersion")
+            )
+        }
+
+        private fun triggerWordsOf(v: Any?): String = when (v) {
+            is String -> v
+            is JSONArray -> (0 until v.length()).mapNotNull { v.opt(it)?.toString() }
+                .filter { it.isNotBlank() }.joinToString(",")
+            else -> ""
+        }
+    }
+}
+
+/** 已选 LoRA：一行一个，权重单独一行，避免误触 */
+data class LoraItem(
+    val versionId: Long,
+    val name: String,
+    val versionName: String,
+    val weight: Float,
+    val triggerWords: String,
+    val cover: String,
+    val modelUrl: String
+)
+
+/** 文生图参数（UI 状态 + 提交体全量字段） */
+data class GenerateParams(
+    val prompt: String = "",
+    val negativePrompt: String = "",
+    val checkpointVersionId: Long = 0,
+    val checkpointName: String = "",
+    val checkpointModelUrl: String = "",
+    val sdVersion: String = "",
+    val width: Int = 1024,
+    val height: Int = 1024,
+    val steps: Int = 30,
+    val cfgScale: Double = 3.5,
+    val seed: Long = -1,
+    val sampler: String = "Euler",
+    val imgCount: Int = 1,
+    val loras: List<LoraItem> = emptyList(),
+    /** 历史参数里的 basicDiffusionArgs 全量字段，提交时以其为底覆盖 UI 字段，防止参数丢失 */
+    val basicExtras: JSONObject = JSONObject(),
+    val adetailerArgsMap: JSONObject = JSONObject(),
+    val hiresFixFrontArgs: JSONObject? = null,
+    val addWaterMark: Boolean = false,
+    val advanced: Boolean = false
+)
+
+/** 历史图片条目 —— 来自 /api/v1/muse/predict/queryHistoryList */
+data class GalleryItem(
+    val id: String,
+    val imageId: String,
+    val historyId: String,
+    val url: String,
+    val width: Int,
+    val height: Int,
+    val createTime: String
+) {
+    companion object {
+        fun fromJson(o: JSONObject): GalleryItem {
+            val url = o.optString("url").ifBlank {
+                o.optString("imageUrl").ifBlank { o.optString("coverImageUrl") }
+            }
+            return GalleryItem(
+                id = o.optString("id"),
+                imageId = o.optString("imageId"),
+                historyId = o.optString("historyId"),
+                url = url,
+                width = o.optInt("width"),
+                height = o.optInt("height"),
+                createTime = o.optString("createTime").ifBlank { o.optString("gmtCreate") }
+            )
+        }
+    }
+}
+
+/** 任务状态 —— 来自 /api/v1/muse/predict/task/status */
+data class TaskInfo(
+    val taskId: String,
+    val status: String,
+    val percent: Int,
+    val detail: String,
+    val imageUrls: List<String>
+) {
+    val isFinished: Boolean get() = status in setOf("SUCCEED", "FAILED", "CANCELED")
+    val isSucceed: Boolean get() = status == "SUCCEED"
+
+    companion object {
+        fun fromJson(taskId: String, o: JSONObject): TaskInfo {
+            val progress = o.optJSONObject("progress") ?: JSONObject()
+            val result = o.optJSONObject("predictResult") ?: JSONObject()
+            val images = ArrayList<String>()
+            val arr = result.optJSONArray("images")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val img = arr.optJSONObject(i) ?: continue
+                    val url = img.optString("imageUrl").ifBlank { img.optString("url") }
+                    if (url.isNotBlank()) images.add(url)
+                }
+            }
+            return TaskInfo(
+                taskId = taskId,
+                status = o.optString("status", "PENDING"),
+                percent = progress.optInt("percent", 0),
+                detail = progress.optString("detail"),
+                imageUrls = images
+            )
+        }
+    }
+}
+
+/** 模型版本 DTO（历史参数加载时用，补全 LoRA 名称与封面） */
+object DtoParser {
+    fun findVersion(list: JSONArray?, versionId: Long): JSONObject? {
+        if (list == null) return null
+        for (i in 0 until list.length()) {
+            val o = list.optJSONObject(i) ?: continue
+            val v = o.optJSONObject("version") ?: o
+            if (v.optLong("id") == versionId && versionId != 0L) return o
+        }
+        return null
+    }
+
+    fun nameOf(dto: JSONObject?): String {
+        if (dto == null) return ""
+        val m = dto.optJSONObject("model") ?: JSONObject()
+        return m.optString("showName").ifBlank { m.optString("modelName") }
+    }
+
+    fun coverOf(dto: JSONObject?): String {
+        if (dto == null) return ""
+        val v = dto.optJSONObject("version") ?: dto
+        val arr = v.optJSONArray("firstCoverImage") ?: v.optJSONArray("coverImages")
+        return arr?.optJSONObject(0)?.optString("url") ?: ""
+    }
+}
