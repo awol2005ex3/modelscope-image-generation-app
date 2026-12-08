@@ -43,7 +43,8 @@ class ParamsStore(context: Context) {
                         .put("weight", l.weight.toDouble())
                         .put("triggerWords", l.triggerWords)
                         .put("cover", l.cover)
-                        .put("modelUrl", l.modelUrl))
+                        .put("modelUrl", l.modelUrl)
+                        .put("sdVersion", l.sdVersion))
                 }
             })
         prefs.edit().putString(KEY, json.toString()).apply()
@@ -88,7 +89,8 @@ class ParamsStore(context: Context) {
                         },
                         triggerWords = l.optString("triggerWords"),
                         cover = l.optString("cover"),
-                        modelUrl = l.optString("modelUrl")
+                        modelUrl = l.optString("modelUrl"),
+                        sdVersion = l.optString("sdVersion")
                     )
                 )
             }

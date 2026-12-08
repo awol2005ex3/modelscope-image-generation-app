@@ -75,6 +75,18 @@ import kotlin.math.roundToInt
 private val WIDTH_PRESETS = listOf(512, 640, 768, 832, 864, 1024, 1104, 1152, 1280, 1328, 1440, 1472, 1536, 1664, 2048)
 private val SAMPLERS = listOf("Euler", "Euler Beta", "DPM++ 2M Karras", "DPM++ 2M", "LMS", "Heun", "UniPC")
 
+/** 统一的版本展示：版本名 + SD 版本 + 版本 ID，字段缺失时兜底不出现空白行 */
+private fun versionText(versionName: String, sdVersion: String, versionId: Long): String {
+    val parts = listOfNotNull(
+        versionName.takeIf { it.isNotBlank() },
+        sdVersion.takeIf { it.isNotBlank() }
+    )
+    if (parts.isEmpty()) {
+        return if (versionId > 0) "版本 #$versionId" else "版本未知"
+    }
+    return "版本：${parts.joinToString(" · ")} · id=$versionId"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GenerateScreen(
@@ -205,7 +217,7 @@ fun GenerateScreen(
                         LoraRow(
                             index = index,
                             name = lora.displayName,
-                            version = lora.versionName,
+                            version = versionText(lora.versionName, lora.sdVersion, lora.versionId),
                             cover = lora.cover,
                             weight = lora.weight,
                             onWeight = { vm.updateLoraWeight(index, it); vm.persistParams() },
@@ -376,7 +388,11 @@ private fun LoraRow(
             }
             Column(Modifier.weight(1f)) {
                 Text("#${index + 1}  $name", fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(version, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                Text(
+                    version, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
             }
             IconButton(onClick = onRemove, modifier = Modifier.size(52.dp)) {
                 Icon(Icons.Default.Close, contentDescription = "移除", tint = MaterialTheme.colorScheme.error)
@@ -556,9 +572,14 @@ private fun ModelPickerSheet(
                             Column(Modifier.weight(1f)) {
                                 Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${item.versionName} · id=${item.versionId}",
+                                    versionText(
+                                        item.versionName,
+                                        item.sdSubVersion.ifBlank { item.sdVersion },
+                                        item.versionId
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
+                                    color = MaterialTheme.colorScheme.outline,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

@@ -77,7 +77,9 @@ data class LoraItem(
     val weight: Float,
     val triggerWords: String,
     val cover: String,
-    val modelUrl: String
+    val modelUrl: String,
+    /** 适配的 SD 版本（如 FLUX1_DEV），历史参数还原时由模型详情接口补全 */
+    val sdVersion: String = ""
 ) {
     /**
      * 展示名：历史参数接口的 modelVersionDtoList 只有 modelUrl/versionId，
@@ -90,10 +92,12 @@ data class LoraItem(
         }
 }
 
-/** 模型详情补全用的元数据：中文名 + 各版本封面（key 为 modelVersionId） */
+/** 模型详情补全用的元数据：中文名 + 各版本封面 / 版本名（key 为 modelVersionId） */
 data class LoraMeta(
     val chineseName: String,
-    val covers: Map<Long, String>
+    val covers: Map<Long, String>,
+    val versionNames: Map<Long, String> = emptyMap(),
+    val sdVersions: Map<Long, String> = emptyMap()
 )
 
 /** 文生图参数（UI 状态 + 提交体全量字段） */
@@ -204,7 +208,10 @@ object DtoParser {
     fun nameOf(dto: JSONObject?): String {
         if (dto == null) return ""
         val m = dto.optJSONObject("model") ?: JSONObject()
-        return m.optString("showName").ifBlank { m.optString("modelName") }
+        return m.optString("showName")
+            .ifBlank { m.optString("modelName") }
+            // 历史 DTO 的中文短名可能直接叫 shortName
+            .ifBlank { dto.optString("shortName") }
     }
 
     fun coverOf(dto: JSONObject?): String {
@@ -212,5 +219,35 @@ object DtoParser {
         val v = dto.optJSONObject("version") ?: dto
         val arr = v.optJSONArray("firstCoverImage") ?: v.optJSONArray("coverImages")
         return arr?.optJSONObject(0)?.optString("url") ?: ""
+    }
+
+    /**
+     * 版本名（短名）：历史详情 DTO 里带 shortName / versionShortName，
+     * 优先取这类短名，再兜底 showName / versionName / name。
+     * 扁平结构取顶层，「version」嵌套结构取 version 子对象。
+     */
+    fun versionNameOf(dto: JSONObject?): String {
+        if (dto == null) return ""
+        val v = dto.optJSONObject("version") ?: dto
+        // 先顶层后 version 子对象，依次尝试常见的短名字段
+        val candidates = listOf(
+            v, dto,
+            v.optJSONObject("model"), dto.optJSONObject("model")
+        )
+        for (key in listOf("shortName", "versionShortName", "showName", "versionName", "name")) {
+            for (o in candidates) {
+                val s = o?.optString(key).orEmpty()
+                if (s.isNotBlank()) return s
+            }
+        }
+        return ""
+    }
+
+    /** SD 版本：优先子版本（如 FLUX1_DEV），兜底主版本 */
+    fun sdVersionOf(dto: JSONObject?): String {
+        if (dto == null) return ""
+        val v = dto.optJSONObject("version") ?: dto
+        return v.optString("stableDiffusionSubVersion")
+            .ifBlank { v.optString("stableDiffusionVersion") }
     }
 }

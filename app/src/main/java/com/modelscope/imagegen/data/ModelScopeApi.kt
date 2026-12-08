@@ -121,7 +121,8 @@ object ModelScopeApi {
                         versionId = v.optLong("id"),
                         modelId = m.optLong("Id"),
                         name = fullName,
-                        versionName = mv.optString("versionName").ifBlank { mv.optString("showName") },
+                        // showName 是可读版本名（如 c1-st10000），versionName 是时间戳，优先展示前者
+                        versionName = mv.optString("showName").ifBlank { mv.optString("versionName") },
                         modelUrl = mv.optString("modelUrl"),
                         cover = cover,
                         triggerWords = ModelItem.triggerWordsOf(mv.opt("triggerWords"))
@@ -202,14 +203,29 @@ object ModelScopeApi {
         // ApiClient 返回内层 Data，这里就是模型详情对象；拿不到版本信息说明路径不对
         val muse = env.optJSONObject("MuseInfo") ?: return null
         val covers = HashMap<Long, String>()
+        val versionNames = HashMap<Long, String>()
+        val sdVersions = HashMap<Long, String>()
         val versions = muse.optJSONArray("versions") ?: JSONArray()
         for (i in 0 until versions.length()) {
             val v = versions.optJSONObject(i) ?: continue
+            val id = v.optLong("id")
+            val mv = v.optJSONObject("modelVersion") ?: JSONObject()
             val url = v.optJSONArray("coverImages")?.optJSONObject(0)?.optString("url") ?: ""
-            if (url.isNotBlank()) covers[v.optLong("id")] = url
+            if (url.isNotBlank()) covers[id] = url
+            // 版本名优先 showName（如 c1-st10000），兜底时间戳 versionName
+            val versionName = mv.optString("showName").ifBlank { mv.optString("versionName") }
+            if (versionName.isNotBlank()) versionNames[id] = versionName
+            val sdVersion = v.optString("stableDiffusionSubVersion")
+                .ifBlank { mv.optString("stableDiffusionSubVersion") }
+            if (sdVersion.isNotBlank()) sdVersions[id] = sdVersion
         }
-        LogStore.d(TAG, "modelMeta($key) 中文名=${env.optString("ChineseName")} 封面=${covers.size}")
-        return LoraMeta(chineseName = env.optString("ChineseName"), covers = covers)
+        LogStore.d(TAG, "modelMeta($key) 中文名=${env.optString("ChineseName")} 封面=${covers.size} 版本=${versionNames.size}")
+        return LoraMeta(
+            chineseName = env.optString("ChineseName"),
+            covers = covers,
+            versionNames = versionNames,
+            sdVersions = sdVersions
+        )
     }
 
     // ---------- 提交生图 ----------
@@ -353,6 +369,8 @@ object ModelScopeApi {
                 is Number -> w.toFloat()
                 else -> 1f
             }
+            // 历史 DTO 字段名可能随页面调整，打原始结构便于一次定位短名/封面字段
+            LogStore.d(TAG, "历史 LoRA DTO id=$id: ${dto?.toString()?.take(1200)}")
             loras.add(
                 LoraItem(
                     versionId = id,
@@ -361,11 +379,13 @@ object ModelScopeApi {
                     name = DtoParser.nameOf(dto).ifBlank {
                         dtoDtoModelUrl(dto).substringAfter("://", "").substringBefore("?")
                     },
-                    versionName = dto?.optJSONObject("version")?.optString("name") ?: "",
+                    versionName = DtoParser.versionNameOf(dto),
                     weight = weight,
                     triggerWords = triggerWordsOf(l.opt("triggerWords")),
                     cover = DtoParser.coverOf(dto),
-                    modelUrl = dtoDtoModelUrl(dto)
+                    modelUrl = dtoDtoModelUrl(dto),
+                    // 历史 DTO 通常没有 SD 版本，为空时由 ViewModel 补详情
+                    sdVersion = DtoParser.sdVersionOf(dto)
                 )
             )
         }

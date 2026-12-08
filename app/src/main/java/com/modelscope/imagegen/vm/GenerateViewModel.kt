@@ -266,7 +266,8 @@ class GenerateViewModel : ViewModel() {
                     weight = 0.6f,
                     triggerWords = item.triggerWords,
                     cover = item.cover,
-                    modelUrl = item.modelUrl
+                    modelUrl = item.modelUrl,
+                    sdVersion = item.sdSubVersion.ifBlank { item.sdVersion }
                 )
             )
         }
@@ -298,8 +299,8 @@ class GenerateViewModel : ViewModel() {
     private var metaJob: Job? = null
 
     /**
-     * 已选 LoRA 补中文名与封面：历史参数还原出来的只有 modelUrl（org/name，英文），
-     * 从选择器添加的也只拿到英文全名。先查 10 天磁盘缓存，没有才请求公开的模型详情接口，
+     * 已选 LoRA 补中文名、封面与版本：历史参数还原出来的只有 modelUrl（org/name，英文），
+     * 从选择器添加的也只拿到英文全名。先查 10 天磁盘缓存，缓存缺字段时重新请求模型详情，
      * 同一个 org/name 只查一次，避免每次启动都重复获取。
      */
     private fun enrichLoraMeta() {
@@ -308,27 +309,54 @@ class GenerateViewModel : ViewModel() {
         val keys = loras.mapNotNull { l ->
             ModelScopeApi.modelKey(l.modelUrl).takeIf { it.contains("/") }
         }.distinct()
-        if (keys.isEmpty()) return
+        if (keys.isEmpty()) {
+            LogStore.w(TAG, "LoRA 补全跳过：没有可用的 modelUrl（${loras.map { it.versionId }}）")
+            return
+        }
         metaJob?.cancel()
         metaJob = viewModelScope.launch {
             for (key in keys) {
                 val cached = withContext(Dispatchers.IO) { AppServices.loraMeta.load(key) }
-                val meta = cached ?: fetchLoraMeta(key, loras) ?: continue
+                // 旧缓存只有中文名和封面，缺版本名时必须重新拉详情，否则历史参数一直显示「版本未知」
+                val complete = cached != null && isMetaComplete(key, loras, cached)
+                val meta = if (complete) cached
+                else fetchLoraMeta(key, loras, force = true) ?: cached
+                if (meta == null) {
+                    LogStore.w(TAG, "LoRA 补全失败 $key：无缓存且详情请求失败")
+                    continue
+                }
                 applyLoraMeta(key, meta)
             }
         }
     }
 
-    /** 缓存未命中才发请求；本来就齐（有封面且已有中文名）的模型直接跳过 */
-    private suspend fun fetchLoraMeta(key: String, loras: List<LoraItem>): LoraMeta? {
-        val need = loras.any {
-            ModelScopeApi.modelKey(it.modelUrl) == key && (it.cover.isBlank() || !hasChinese(it.name))
+    /** 缓存能否补齐当前 LoRA 的全部展示字段 */
+    private fun isMetaComplete(key: String, loras: List<LoraItem>, meta: LoraMeta): Boolean =
+        loras.filter { ModelScopeApi.modelKey(it.modelUrl) == key }.all { l ->
+            (l.cover.isNotBlank() || meta.covers[l.versionId].orEmpty().isNotBlank()) &&
+                (hasChinese(l.name) || meta.chineseName.isNotBlank()) &&
+                (l.versionName.isNotBlank() || meta.versionNames[l.versionId].orEmpty().isNotBlank()) &&
+                (l.sdVersion.isNotBlank() || meta.sdVersions[l.versionId].orEmpty().isNotBlank())
         }
-        if (!need) return null
+
+    /** 缓存未命中或字段不全才发请求；force 用于缓存命中但缺版本字段的场景 */
+    private suspend fun fetchLoraMeta(
+        key: String, loras: List<LoraItem>, force: Boolean = false
+    ): LoraMeta? {
+        if (!force) {
+            val need = loras.any {
+                ModelScopeApi.modelKey(it.modelUrl) == key &&
+                    (it.cover.isBlank() || !hasChinese(it.name) || it.versionName.isBlank() || it.sdVersion.isBlank())
+            }
+            if (!need) return null
+        }
         return withContext(Dispatchers.IO) {
             try {
                 val meta = ModelScopeApi.modelMeta(key, session)
-                if (meta != null) AppServices.loraMeta.save(key, meta)
+                if (meta != null) {
+                    AppServices.loraMeta.save(key, meta)
+                    LogStore.d(TAG, "LoRA 详情 $key: 版本名=${meta.versionNames.size} SD=${meta.sdVersions.size}")
+                }
                 meta
             } catch (e: CancellationException) {
                 throw e
@@ -339,7 +367,7 @@ class GenerateViewModel : ViewModel() {
         }
     }
 
-    /** 把元数据套回已选列表：补封面，有中文名就用中文名替掉 org/name 这种英文全名 */
+    /** 把元数据套回已选列表：补封面、中文名、版本名与 SD 版本 */
     private fun applyLoraMeta(key: String, meta: LoraMeta) {
         var changed = false
         val next = _state.value.params.loras.map { l ->
@@ -348,17 +376,26 @@ class GenerateViewModel : ViewModel() {
             val name = if (meta.chineseName.isNotBlank() && meta.chineseName != l.name) {
                 meta.chineseName
             } else l.name
-            if (cover == l.cover && name == l.name) l
+            val versionName = l.versionName.ifBlank { meta.versionNames[l.versionId].orEmpty() }
+            val sdVersion = l.sdVersion.ifBlank { meta.sdVersions[l.versionId].orEmpty() }
+            if (cover == l.cover && name == l.name && versionName == l.versionName && sdVersion == l.sdVersion) l
             else {
                 changed = true
-                l.copy(name = name, cover = cover)
+                l.copy(name = name, cover = cover, versionName = versionName, sdVersion = sdVersion)
             }
         }
         if (!changed) return
         updateParams { it.copy(loras = next) }
         persistParams()
         LogStore.i(TAG, "LoRA 补全 $key: ${next.filter { ModelScopeApi.modelKey(it.modelUrl) == key }
-            .joinToString { "${it.name} cover=${it.cover.isNotBlank()}" }}")
+            .joinToString { "${it.name} v=${it.versionName} sd=${it.sdVersion} cover=${it.cover.isNotBlank()}" }}")
+        val stillMissing = next.filter {
+            ModelScopeApi.modelKey(it.modelUrl) == key && it.versionName.isBlank()
+        }
+        if (stillMissing.isNotEmpty()) {
+            LogStore.w(TAG, "LoRA 版本仍缺失 $key: ids=${stillMissing.map { it.versionId }} " +
+                "详情可用版本=${meta.versionNames.keys}")
+        }
     }
 
     private fun hasChinese(s: String): Boolean = s.any { it in '\u4e00'..'\u9fff' }
