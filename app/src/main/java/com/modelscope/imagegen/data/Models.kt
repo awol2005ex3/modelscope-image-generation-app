@@ -90,6 +90,12 @@ data class LoraItem(
         }
 }
 
+/** 模型详情补全用的元数据：中文名 + 各版本封面（key 为 modelVersionId） */
+data class LoraMeta(
+    val chineseName: String,
+    val covers: Map<Long, String>
+)
+
 /** 文生图参数（UI 状态 + 提交体全量字段） */
 data class GenerateParams(
     val prompt: String = "",

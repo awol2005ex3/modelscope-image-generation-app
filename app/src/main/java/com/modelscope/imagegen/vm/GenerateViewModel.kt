@@ -7,10 +7,12 @@ import com.modelscope.imagegen.data.AppServices
 import com.modelscope.imagegen.data.GalleryItem
 import com.modelscope.imagegen.data.GenerateParams
 import com.modelscope.imagegen.data.LoraItem
+import com.modelscope.imagegen.data.LoraMeta
 import com.modelscope.imagegen.data.ModelItem
 import com.modelscope.imagegen.data.ModelScopeApi
 import com.modelscope.imagegen.data.TaskInfo
 import com.modelscope.imagegen.log.LogStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -93,6 +95,7 @@ class GenerateViewModel : ViewModel() {
         if (local != null) {
             _state.update { it.copy(params = local) }
             LogStore.i(TAG, "使用本地保存的上次参数")
+            enrichLoraMeta()
         } else {
             LogStore.i(TAG, "本地无参数，登录后从历史记录还原")
             if (session.isLoggedIn) restoreFromHistoryIfNeeded()
@@ -110,6 +113,7 @@ class GenerateViewModel : ViewModel() {
                 val p = ModelScopeApi.paramsFromDetail(detail) ?: return@launch
                 _state.update { it.copy(params = p, info = "已自动带入上次绘图参数") }
                 paramsStore.save(p)
+                enrichLoraMeta()
                 LogStore.i(TAG, "从服务端历史还原参数: ckpt=${p.checkpointVersionId} loras=${p.loras.size}")
             } catch (t: Exception) {
                 LogStore.w(TAG, "服务端参数还原失败: ${t.message}")
@@ -267,6 +271,7 @@ class GenerateViewModel : ViewModel() {
             )
         }
         persistParams()
+        enrichLoraMeta()
         LogStore.i(TAG, "添加 LoRA ${item.name} id=${item.versionId}")
     }
 
@@ -287,6 +292,76 @@ class GenerateViewModel : ViewModel() {
             updateParams { it.copy(loras = cur) }
         }
     }
+
+    // ---------- LoRA 中文名 / 封面补全 ----------
+
+    private var metaJob: Job? = null
+
+    /**
+     * 已选 LoRA 补中文名与封面：历史参数还原出来的只有 modelUrl（org/name，英文），
+     * 从选择器添加的也只拿到英文全名。先查 10 天磁盘缓存，没有才请求公开的模型详情接口，
+     * 同一个 org/name 只查一次，避免每次启动都重复获取。
+     */
+    private fun enrichLoraMeta() {
+        val loras = _state.value.params.loras
+        if (loras.isEmpty()) return
+        val keys = loras.mapNotNull { l ->
+            ModelScopeApi.modelKey(l.modelUrl).takeIf { it.contains("/") }
+        }.distinct()
+        if (keys.isEmpty()) return
+        metaJob?.cancel()
+        metaJob = viewModelScope.launch {
+            for (key in keys) {
+                val cached = withContext(Dispatchers.IO) { AppServices.loraMeta.load(key) }
+                val meta = cached ?: fetchLoraMeta(key, loras) ?: continue
+                applyLoraMeta(key, meta)
+            }
+        }
+    }
+
+    /** 缓存未命中才发请求；本来就齐（有封面且已有中文名）的模型直接跳过 */
+    private suspend fun fetchLoraMeta(key: String, loras: List<LoraItem>): LoraMeta? {
+        val need = loras.any {
+            ModelScopeApi.modelKey(it.modelUrl) == key && (it.cover.isBlank() || !hasChinese(it.name))
+        }
+        if (!need) return null
+        return withContext(Dispatchers.IO) {
+            try {
+                val meta = ModelScopeApi.modelMeta(key, session)
+                if (meta != null) AppServices.loraMeta.save(key, meta)
+                meta
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Exception) {
+                LogStore.w(TAG, "LoRA 元数据获取失败 $key: ${t.message}")
+                null
+            }
+        }
+    }
+
+    /** 把元数据套回已选列表：补封面，有中文名就用中文名替掉 org/name 这种英文全名 */
+    private fun applyLoraMeta(key: String, meta: LoraMeta) {
+        var changed = false
+        val next = _state.value.params.loras.map { l ->
+            if (ModelScopeApi.modelKey(l.modelUrl) != key) return@map l
+            val cover = l.cover.ifBlank { meta.covers[l.versionId].orEmpty() }
+            val name = if (meta.chineseName.isNotBlank() && meta.chineseName != l.name) {
+                meta.chineseName
+            } else l.name
+            if (cover == l.cover && name == l.name) l
+            else {
+                changed = true
+                l.copy(name = name, cover = cover)
+            }
+        }
+        if (!changed) return
+        updateParams { it.copy(loras = next) }
+        persistParams()
+        LogStore.i(TAG, "LoRA 补全 $key: ${next.filter { ModelScopeApi.modelKey(it.modelUrl) == key }
+            .joinToString { "${it.name} cover=${it.cover.isNotBlank()}" }}")
+    }
+
+    private fun hasChinese(s: String): Boolean = s.any { it in '\u4e00'..'\u9fff' }
 
     // ---------- 提交 / 轮询 ----------
 
@@ -460,6 +535,7 @@ class GenerateViewModel : ViewModel() {
                     )
                 }
                 persistParams()
+                enrichLoraMeta()
                 LogStore.i(TAG, "历史参数已加载: ckpt=${p.checkpointVersionId} loras=${p.loras.size}")
             } catch (t: Exception) {
                 LogStore.e(TAG, "历史参数加载失败", t)

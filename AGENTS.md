@@ -45,10 +45,14 @@
 | 提交生图 | POST `/api/v1/muse/predict/task/submit` | 见 3.4 | `{taskId}` |
 | 任务状态 | GET `/api/v1/muse/predict/task/status?taskId=xxx` | — | `{status, progress:{percent,detail}, predictResult:{images:[{imageUrl}]}}`（页面 5s 轮询） |
 | 历史列表 | POST `/api/v1/muse/predict/queryHistoryList` | `{pageNumber, pageSize, predictMode:"PROFESSIONAL"}` | `{records:[{historyId, image:{imageUrl,imageId,width,height,...}}], totalPage}`（url/imageId/width/height 在 `image` 子对象内） |
-| 历史参数详情 | GET `/api/v1/muse/predict/queryImagePredictDetail?imageId=xxx`（或 `historyId`） | — | `{submitPredictTaskRequest, submitQuickPredictTaskRequest, imageUrl, modelVersionDtoList}` |
+| 历史参数详情 | GET `/api/v1/muse/predict/queryImagePredictDetail?imageId=xxx`（或 `historyId`） | — | `{submitPredictTaskRequest, submitQuickPredictTaskRequest, imageUrl, modelVersionDtoList}`（实测 dto 是扁平 `{modelUrl, versionId}`，没有名字和封面） |
+| 模型详情（中文名/封面） | GET `/api/v1/models/{org}/{name}` | — | `{ChineseName, MuseInfo:{versions:[{id(=modelVersionId), coverImages:[{url}]}]}}`（公开接口，页面模型卡片同源；从 `modelscope://org/name?revision=x` 取 org/name） |
 
 状态值：`DEFAULT / PENDING / PROCESSING / UNDER_REVIEW / SUCCEED / FAILED / CANCELED`。
 `SUCCEED/FAILED/CANCELED` 为终态；成功时 `predictResult.images[].imageUrl` 即结果图。
+
+已选 LoRA 的中文名/封面用「模型详情」接口补（`ModelScopeApi.modelMeta`），结果按 org/name 存
+`LoraMetaStore`（SharedPreferences `lora_meta`，**10 天过期**），只在缺封面或名字里没有中文时才发请求。
 
 ### 3.3a 模型列表 —— 主接口 dolphin（2026-12 页面实测）
 

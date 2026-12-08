@@ -23,6 +23,9 @@ object AppServices {
     lateinit var modelCache: ModelCacheStore
         private set
 
+    lateinit var loraMeta: LoraMetaStore
+        private set
+
     lateinit var imageLoader: ImageLoader
         private set
 
@@ -37,6 +40,7 @@ object AppServices {
         session = SessionStore(appContext)
         params = ParamsStore(appContext)
         modelCache = ModelCacheStore(appContext)
+        loraMeta = LoraMetaStore(appContext)
         imageLoader = buildImageLoader()
         LogStore.i("App", "服务初始化完成, isLoggedIn=${session.isLoggedIn}")
     }

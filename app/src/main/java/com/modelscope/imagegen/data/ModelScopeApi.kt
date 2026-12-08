@@ -181,6 +181,37 @@ object ModelScopeApi {
         return out
     }
 
+    // ---------- 模型详情（中文名 / 封面补全） ----------
+    /**
+     * 从模型地址提取 org/name（详情接口的路径部分）。
+     * `modelscope://awol2005ex/qianxia?revision=x` -> `awol2005ex/qianxia`
+     */
+    fun modelKey(modelUrl: String): String =
+        modelUrl.substringAfter("://", modelUrl).substringBefore("?").trim('/')
+
+    /**
+     * 模型详情：GET /api/v1/models/{org}/{name}（页面模型卡片同源的公开接口）。
+     * 历史参数还原出来的 LoRA 只有 modelUrl，没有中文名和封面，用这个接口补：
+     *  - Data.ChineseName：模型中文名（如「千夏」）
+     *  - Data.MuseInfo.versions[]：每个版本的 id（即 modelVersionId）与 coverImages 封面
+     */
+    fun modelMeta(modelUrl: String, session: SessionStore): LoraMeta? {
+        val key = modelKey(modelUrl)
+        if (!key.contains("/")) return null
+        val env = ApiClient.get("/api/v1/models/$key", session = session)
+        // ApiClient 返回内层 Data，这里就是模型详情对象；拿不到版本信息说明路径不对
+        val muse = env.optJSONObject("MuseInfo") ?: return null
+        val covers = HashMap<Long, String>()
+        val versions = muse.optJSONArray("versions") ?: JSONArray()
+        for (i in 0 until versions.length()) {
+            val v = versions.optJSONObject(i) ?: continue
+            val url = v.optJSONArray("coverImages")?.optJSONObject(0)?.optString("url") ?: ""
+            if (url.isNotBlank()) covers[v.optLong("id")] = url
+        }
+        LogStore.d(TAG, "modelMeta($key) 中文名=${env.optString("ChineseName")} 封面=${covers.size}")
+        return LoraMeta(chineseName = env.optString("ChineseName"), covers = covers)
+    }
+
     // ---------- 提交生图 ----------
     /**
      * 页面提交体（视频/图片同构）：
