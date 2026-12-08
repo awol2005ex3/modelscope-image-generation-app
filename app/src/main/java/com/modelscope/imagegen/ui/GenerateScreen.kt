@@ -204,7 +204,7 @@ fun GenerateScreen(
                     state.params.loras.forEachIndexed { index, lora ->
                         LoraRow(
                             index = index,
-                            name = lora.name.ifBlank { "LoRA #${lora.versionId}" },
+                            name = lora.displayName,
                             version = lora.versionName,
                             cover = lora.cover,
                             weight = lora.weight,

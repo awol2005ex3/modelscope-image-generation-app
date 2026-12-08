@@ -78,7 +78,17 @@ data class LoraItem(
     val triggerWords: String,
     val cover: String,
     val modelUrl: String
-)
+) {
+    /**
+     * 展示名：历史参数接口的 modelVersionDtoList 只有 modelUrl/versionId，
+     * name 会是空串——此时从 modelscope://org/name?revision=x 提取 org/name 兜底。
+     */
+    val displayName: String
+        get() = name.ifBlank {
+            modelUrl.substringAfter("://", "").substringBefore("?")
+                .ifBlank { "LoRA #$versionId" }
+        }
+}
 
 /** 文生图参数（UI 状态 + 提交体全量字段） */
 data class GenerateParams(
@@ -173,8 +183,10 @@ object DtoParser {
         if (list == null) return null
         for (i in 0 until list.length()) {
             val o = list.optJSONObject(i) ?: continue
-            val v = o.optJSONObject("version") ?: o
-            if (v.optLong("id") == versionId && versionId != 0L) return o
+            // 历史详情是扁平结构 {modelUrl, versionId}；模型列表是 {model:{}, version:{id}}，两种都要认
+            val vid = if (o.has("versionId")) o.optLong("versionId")
+            else (o.optJSONObject("version") ?: o).optLong("id")
+            if (vid == versionId && versionId != 0L) return o
         }
         return null
     }

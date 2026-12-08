@@ -322,7 +322,11 @@ object ModelScopeApi {
             loras.add(
                 LoraItem(
                     versionId = id,
-                    name = DtoParser.nameOf(dto),
+                    // 历史接口的 modelVersionDtoList 只有 modelUrl/versionId，没有模型名，
+                    // 从 modelscope://org/name?revision=x 提取 org/name 兜底
+                    name = DtoParser.nameOf(dto).ifBlank {
+                        dtoDtoModelUrl(dto).substringAfter("://", "").substringBefore("?")
+                    },
                     versionName = dto?.optJSONObject("version")?.optString("name") ?: "",
                     weight = weight,
                     triggerWords = triggerWordsOf(l.opt("triggerWords")),
@@ -336,9 +340,15 @@ object ModelScopeApi {
             prompt = promptArgs.optString("prompt"),
             negativePrompt = promptArgs.optString("negativePrompt"),
             checkpointVersionId = ckptId,
-            checkpointName = modelArgs.optString("checkpointShowInfo").ifBlank { DtoParser.nameOf(ckptDto) },
+            // 详情里没有 checkpointShowInfo，dto 也是扁平的没有 model 对象，
+            // 兜底从 baseModelUrl（modelscope://org/name?revision=x）提取 org/name
+            checkpointName = modelArgs.optString("checkpointShowInfo")
+                .ifBlank { DtoParser.nameOf(ckptDto) }
+                .ifBlank { ckptUrl.substringAfter("://", "").substringBefore("?") },
             checkpointModelUrl = ckptUrl,
-            sdVersion = ckptDto?.optJSONObject("version")?.optString("stableDiffusionVersion") ?: "",
+            sdVersion = ckptDto?.optJSONObject("version")?.optString("stableDiffusionVersion")
+                ?.ifBlank { modelArgs.optString("stableDiffusionVersion") }
+                ?: modelArgs.optString("stableDiffusionVersion"),
             width = basic.optInt("width", 1024),
             height = basic.optInt("height", 1024),
             steps = basic.optInt("numInferenceSteps", 30),
@@ -355,8 +365,13 @@ object ModelScopeApi {
         )
     }
 
-    private fun dtoDtoModelUrl(dto: JSONObject?): String =
-        dto?.optJSONObject("version")?.optString("modelUrl") ?: ""
+    private fun dtoDtoModelUrl(dto: JSONObject?): String {
+        if (dto == null) return ""
+        // 历史详情扁平结构 modelUrl 在顶层；模型列表结构在 version 里
+        return dto.optString("modelUrl").ifBlank {
+            dto.optJSONObject("version")?.optString("modelUrl") ?: ""
+        }
+    }
 
     private fun triggerWordsOf(v: Any?): String = when (v) {
         is String -> v

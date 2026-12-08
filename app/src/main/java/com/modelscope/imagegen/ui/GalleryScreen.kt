@@ -65,27 +65,34 @@ fun GalleryScreen(
         }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 12.dp)) {
-            if (state.galleryLoading && state.gallery.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-                return@Column
-            }
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                itemsIndexed(state.gallery) { index, item ->
-                    Card(
-                        onClick = {
-                            vm.loadParamsFromHistory(item)
-                            onParamsLoaded()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            if (item.url.isNotBlank()) {
-                                AsyncImage(
+            when {
+                state.galleryLoading && state.gallery.isEmpty() -> Box(
+                    Modifier.fillMaxSize(), contentAlignment = Alignment.Center
+                ) { CircularProgressIndicator() }
+
+                state.gallery.isEmpty() -> Box(
+                    Modifier.fillMaxSize(), contentAlignment = Alignment.Center
+                ) { Text("图库为空") }
+
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(
+                        state.gallery,
+                        // 部分历史记录 id/url 均为空，必须用 index 兜底，否则空 key 撞车闪退
+                        key = { index, item -> item.id.ifBlank { item.url }.ifBlank { "row-$index" } }
+                    ) { index, item ->
+                        Card(
+                            onClick = {
+                                vm.loadParamsFromHistory(item)
+                                onParamsLoaded()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column {
+                                if (item.url.isNotBlank()) {
+                                    AsyncImage(
                                     model = AppServices.imageRequest(item.url),
                                     contentDescription = "历史图片",
                                     imageLoader = AppServices.imageLoader,
@@ -127,6 +134,7 @@ fun GalleryScreen(
                             modifier = Modifier.fillMaxWidth().padding(8.dp)
                         ) { Text("刷新") }
                     }
+                }
                 }
             }
         }
