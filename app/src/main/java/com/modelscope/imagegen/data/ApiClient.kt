@@ -67,6 +67,16 @@ object ApiClient {
         return execute("POST", url, bodyStr, req)
     }
 
+    /** PUT JSON（页面 dolphin 模型库搜索接口用 PUT） */
+    fun put(path: String, body: JSONObject, session: SessionStore): JSONObject {
+        val url = fullUrl(path)
+        val bodyStr = body.toString()
+        val req = baseBuilder(url, session)
+            .put(bodyStr.toRequestBody(jsonType))
+            .build()
+        return execute("PUT", url, bodyStr, req)
+    }
+
     private fun baseBuilder(url: String, session: SessionStore): Request.Builder {
         val b = Request.Builder()
             .url(url)

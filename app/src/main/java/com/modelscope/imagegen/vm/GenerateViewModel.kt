@@ -178,7 +178,14 @@ class GenerateViewModel : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(loadingModels = true) }
             try {
-                val list = withContext(Dispatchers.IO) { ModelScopeApi.modelList(keyword, type, session) }
+                val list = withContext(Dispatchers.IO) {
+                    // 默认配置和模型列表并发启动时，先确保 SD 版本枚举已就绪
+                    val versions = _state.value.sdVersions.map { it.first }.distinct()
+                        .ifEmpty { ModelScopeApi.sdVersionValues(session) }
+                    ModelScopeApi.modelList(keyword, type, session, sdVersions = versions)
+                }
+                // 只缓存无关键词的完整列表，搜索结果不覆盖；磁盘存储，24 小时过期
+                if (keyword.isBlank()) AppServices.modelCache.save(type, list)
                 var defaultedParams: GenerateParams? = null
                 if (type == "Checkpoint" && _state.value.params.checkpointVersionId == 0L && list.isNotEmpty()) {
                     val def = list.first()
@@ -194,7 +201,7 @@ class GenerateViewModel : ViewModel() {
                 _state.update { s ->
                     when {
                         type == "Checkpoint" && defaultedParams != null ->
-                            s.copy(ckptList = list, params = defaultedParams!!, loadingModels = false)
+                            s.copy(ckptList = list, params = defaultedParams, loadingModels = false)
                         type == "Checkpoint" -> s.copy(ckptList = list, loadingModels = false)
                         else -> s.copy(loraList = list, loadingModels = false)
                     }
@@ -202,8 +209,26 @@ class GenerateViewModel : ViewModel() {
                 LogStore.i(TAG, "模型列表 $type '$keyword' -> ${list.size}")
             } catch (t: Exception) {
                 LogStore.e(TAG, "模型列表加载失败 $type", t)
+                // 网站接口随时可能变：有 24 小时内的磁盘缓存就回退并提示，没有才报错
+                val cached = withContext(Dispatchers.IO) { AppServices.modelCache.load(type) }
                 _state.update {
-                    it.copy(loadingModels = false, lastError = "模型列表加载失败: ${t.message}")
+                    if (!cached.isNullOrEmpty()) {
+                        if (type == "Checkpoint") {
+                            it.copy(
+                                ckptList = cached,
+                                loadingModels = false,
+                                info = "模型列表接口异常，已显示上次加载的 ${cached.size} 条（${t.message}）"
+                            )
+                        } else {
+                            it.copy(
+                                loraList = cached,
+                                loadingModels = false,
+                                info = "模型列表接口异常，已显示上次加载的 ${cached.size} 条（${t.message}）"
+                            )
+                        }
+                    } else {
+                        it.copy(loadingModels = false, lastError = "模型列表加载失败: ${t.message}")
+                    }
                 }
             }
         }

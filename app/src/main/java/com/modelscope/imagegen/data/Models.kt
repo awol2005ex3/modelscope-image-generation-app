@@ -17,6 +17,20 @@ data class ModelItem(
 ) {
     val displayLabel: String get() = if (versionName.isBlank()) name else "$name ($versionName)"
 
+    /** 序列化成 fromJson 能还原的结构（模型列表磁盘缓存用） */
+    fun toJson(): JSONObject = JSONObject()
+        .put("model", JSONObject()
+            .put("id", modelId)
+            .put("showName", name))
+        .put("modelVersion", JSONObject()
+            .put("id", versionId)
+            .put("name", versionName)
+            .put("modelUrl", modelUrl)
+            .put("firstCoverImage", JSONArray().put(JSONObject().put("url", cover)))
+            .put("triggerWords", triggerWords)
+            .put("stableDiffusionVersion", sdVersion)
+            .put("stableDiffusionSubVersion", sdSubVersion))
+
     companion object {
         fun fromJson(o: JSONObject): ModelItem {
             val m = o.optJSONObject("model") ?: JSONObject()
@@ -36,10 +50,20 @@ data class ModelItem(
             )
         }
 
-        private fun triggerWordsOf(v: Any?): String = when (v) {
-            is String -> v
+        fun triggerWordsOf(v: Any?): String = when (v) {
             is JSONArray -> (0 until v.length()).mapNotNull { v.opt(it)?.toString() }
                 .filter { it.isNotBlank() }.joinToString(",")
+            is String -> {
+                // dolphin 接口把触发词序列化成字符串，可能是 "[]" 或 JSON 数组文本
+                val s = v.trim()
+                if (s.startsWith("[")) {
+                    try {
+                        triggerWordsOf(JSONArray(s))
+                    } catch (_: Exception) {
+                        ""
+                    }
+                } else s
+            }
             else -> ""
         }
     }

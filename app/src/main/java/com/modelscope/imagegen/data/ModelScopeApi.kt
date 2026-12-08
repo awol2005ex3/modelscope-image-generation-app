@@ -24,18 +24,148 @@ object ModelScopeApi {
 
     // ---------- 模型列表 ----------
     /**
-     * POST model/list。
-     * 页面请求体：{modelType, modelName, modelHubType, stableDiffusionVersions:["all"],
-     *              syncStatus:"MUSE_FINISHED", canAccess:false, pageQuery:{pageNumber,pageSize}}
+     * 从公开默认配置取所有 SD 版本枚举值。
+     * 页面 UI 的 "all" 只是「全部版本」选项，发 model/list 前会替换成具体枚举列表。
      */
-    fun modelList(keyword: String, modelType: String, session: SessionStore, page: Int = 1): List<ModelItem> {
+    fun sdVersionValues(session: SessionStore): List<String> {
+        val image = defaultTemplate(session) ?: return emptyList()
+        val arr = image.optJSONArray("supportSDVersionList") ?: JSONArray()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until arr.length()) {
+            val v = arr.optJSONObject(i)?.optString("value").orEmpty()
+            if (v.isNotBlank()) out.add(v)
+        }
+        return out.toList()
+    }
+
+    /**
+     * 模型列表（带降级链，网站接口变动时不至于整体挂掉）：
+     * 1. 主：dolphin 模型库搜索（页面「选择模型」弹窗 2026-12 当前实际调用的接口，
+     *    PUT /api/v1/dolphin/models，请求体只有 aigc_type 等稳定字段，不依赖易变枚举）
+     * 2. 降级：muse/model/list（去掉 modelHubType —— 服务端对 ALL/MY 报 40218）
+     * 两者都失败才抛出，由 ViewModel 回退本地缓存。
+     */
+    fun modelList(
+        keyword: String,
+        modelType: String,
+        session: SessionStore,
+        sdVersions: List<String> = emptyList(),
+        page: Int = 1
+    ): List<ModelItem> {
+        try {
+            val list = dolphinModelList(keyword, modelType, session, page)
+            LogStore.d(TAG, "modelList(dolphin $modelType, '$keyword') -> ${list.size}")
+            return list
+        } catch (t: Exception) {
+            LogStore.w(TAG, "dolphin 模型列表失败，降级 muse/model/list: ${t.message}")
+        }
+        val list = museModelList(keyword, modelType, session, sdVersions, page)
+        LogStore.d(TAG, "modelList(muse $modelType, '$keyword') -> ${list.size}")
+        return list
+    }
+
+    /**
+     * 主接口：页面模型选择弹窗的模型库搜索。
+     * 页面 utils chunk 的构造函数：SingleCriterion 固定 aigc_type + vision_foundation(all)，
+     * Criterion 留空即可（SD 版本过滤是可选的）。响应 Data.Model.Models[]，
+     * 每个模型带 MuseInfo.versions[]（id 即提交用的 modelVersionId）。
+     */
+    private fun dolphinModelList(
+        keyword: String,
+        modelType: String,
+        session: SessionStore,
+        page: Int
+    ): List<ModelItem> {
+        val single = JSONArray()
+            .put(JSONObject()
+                .put("category", "aigc_type")
+                .put("DateType", "string")
+                .put("predicate", "equal")
+                .put("StringValue", modelType))
+            .put(JSONObject()
+                .put("category", "vision_foundation")
+                .put("DateType", "string")
+                .put("predicate", "equal")
+                .put("StringValue", "all"))
         val body = JSONObject()
-            .put("modelType", modelType)
+            .put("PageSize", 30)
+            .put("PageNumber", page)
+            .put("SortBy", "AigcDefault")
+            .put("Target", "")
+            .put("IsAigc", true)
+            .put("Name", keyword)
+            .put("SingleCriterion", single)
+            .put("Criterion", JSONArray())
+            .put("IsStar", false)
+        val env = ApiClient.put("/api/v1/dolphin/models", body, session)
+        val models = env.optJSONObject("Model")?.optJSONArray("Models") ?: JSONArray()
+        val out = ArrayList<ModelItem>()
+        for (i in 0 until models.length()) {
+            val m = models.optJSONObject(i) ?: continue
+            val muse = m.optJSONObject("MuseInfo") ?: continue
+            val versions = muse.optJSONArray("versions") ?: continue
+            // 模型全名：MuseInfo.model.modelName（org/name 形式），兜底 Path/Name 拼接
+            val fullName = muse.optJSONObject("model")?.optString("modelName")
+                ?.ifBlank { null }
+                ?: listOf(m.optString("Path"), m.optString("Name"))
+                    .filter { it.isNotBlank() }.joinToString("/")
+            val modelCover = m.optJSONArray("CoverImages")?.optJSONObject(0)?.optString("url") ?: ""
+            val modelTriggers = ModelItem.triggerWordsOf(m.opt("TriggerWords"))
+            for (j in 0 until versions.length()) {
+                val v = versions.optJSONObject(j) ?: continue
+                val mv = v.optJSONObject("modelVersion") ?: JSONObject()
+                val cover = v.optJSONArray("coverImages")?.optJSONObject(0)?.optString("url")
+                    ?: modelCover
+                out.add(
+                    ModelItem(
+                        versionId = v.optLong("id"),
+                        modelId = m.optLong("Id"),
+                        name = fullName,
+                        versionName = mv.optString("versionName").ifBlank { mv.optString("showName") },
+                        modelUrl = mv.optString("modelUrl"),
+                        cover = cover,
+                        triggerWords = ModelItem.triggerWordsOf(mv.opt("triggerWords"))
+                            .ifBlank { modelTriggers },
+                        sdVersion = v.optString("stableDiffusionVersion"),
+                        sdSubVersion = v.optString("stableDiffusionSubVersion")
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * 降级接口：POST model/list。
+     * 页面专业生图请求体（页面 fe 函数构造）：
+     * {modelType:["Checkpoint"], modelName, stableDiffusionVersions:["FLUX_1",...],
+     *  stableDiffusionSubVersions:[...], syncStatus:"MUSE_FINISHED", canAccess:false,
+     *  supportAigcInference:true, pageQuery:{pageNumber,pageSize}}
+     * 服务端 ModelListRequest.modelType 是 List<ModelType>，必须传数组；
+     * modelHubType 不能传空串（枚举反序列化失败），也不能传 ALL/MY（业务错误 40218），
+     * 实测省略该字段可通过；
+     * stableDiffusionVersions 是枚举数组，"all" 只是 UI 占位符，不能直接发。
+     */
+    private fun museModelList(
+        keyword: String,
+        modelType: String,
+        session: SessionStore,
+        sdVersions: List<String>,
+        page: Int
+    ): List<ModelItem> {
+        // 未提前加载默认配置时兜底查一次，避免 "all" 触发服务端反序列化失败
+        val versions = sdVersions.ifEmpty { sdVersionValues(session) }
+        val versionArray = JSONArray()
+        versions.forEach { versionArray.put(it) }
+        val body = JSONObject()
+            .put("modelType", JSONArray().put(modelType))
             .put("modelName", keyword)
-            .put("modelHubType", "")
-            .put("stableDiffusionVersions", JSONArray().put("all"))
+            .put("stableDiffusionVersions", versionArray)
+            .put("stableDiffusionSubVersions", versionArray)
             .put("syncStatus", "MUSE_FINISHED")
             .put("canAccess", false)
+            // 页面 fe 函数：训练场景传 supportAigcTrain，生图场景传 supportAigcInference
+            .put("supportAigcInference", true)
             .put(
                 "pageQuery", JSONObject()
                     .put("pageNumber", page)
@@ -48,7 +178,6 @@ object ModelScopeApi {
             val o = records.optJSONObject(i) ?: continue
             out.add(ModelItem.fromJson(o))
         }
-        LogStore.d(TAG, "modelList($modelType, '$keyword') -> ${out.size}")
         return out
     }
 

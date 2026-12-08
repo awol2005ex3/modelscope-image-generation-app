@@ -40,7 +40,8 @@
 | 功能 | 方法 / 路径 | 请求 | 响应 `data` |
 |---|---|---|---|
 | 默认配置 | GET `/api/v1/muse/predict/defaultTemplateV2` | — | `{IMAGE:{defaultRequest, supportSDVersionList:[...], ...}}`（公开可访问） |
-| 模型列表 | POST `/api/v1/muse/model/list` | 见 3.3 | `{records:[ModelRecord], pageNumber, totalRow}` |
+| 模型列表（主） | PUT `/api/v1/dolphin/models` | 见 3.3a | `{Model:{Models:[...], TotalCount}}`（页面「选择模型」弹窗当前实际调用） |
+| 模型列表（降级） | POST `/api/v1/muse/model/list` | 见 3.3b | `{records:[ModelRecord], pageNumber, totalRow}` |
 | 提交生图 | POST `/api/v1/muse/predict/task/submit` | 见 3.4 | `{taskId}` |
 | 任务状态 | GET `/api/v1/muse/predict/task/status?taskId=xxx` | — | `{status, progress:{percent,detail}, predictResult:{images:[{imageUrl}]}}`（页面 5s 轮询） |
 | 历史列表 | POST `/api/v1/muse/predict/queryHistoryList` | `{pageNumber, pageSize, predictMode:"PROFESSIONAL"}` | `{records:[{url,imageId,id,historyId,width,height,createTime}], totalPage}` |
@@ -49,19 +50,65 @@
 状态值：`DEFAULT / PENDING / PROCESSING / UNDER_REVIEW / SUCCEED / FAILED / CANCELED`。
 `SUCCEED/FAILED/CANCELED` 为终态；成功时 `predictResult.images[].imageUrl` 即结果图。
 
-### 3.3 模型列表请求体
+### 3.3a 模型列表 —— 主接口 dolphin（2026-12 页面实测）
+
+页面「选择模型」弹窗已改用模型库搜索接口（`utils-yef7UyZ6.js` 的 `D` 函数），**不再调 muse/model/list**：
+
+```jsonc
+// PUT /api/v1/dolphin/models
+{
+  "PageSize": 30, "PageNumber": 1, "SortBy": "AigcDefault",
+  "Target": "", "IsAigc": true, "Name": "搜索关键词", "IsStar": false,
+  "SingleCriterion": [
+    { "category": "aigc_type", "DateType": "string", "predicate": "equal", "StringValue": "Checkpoint" },
+    { "category": "vision_foundation", "DateType": "string", "predicate": "equal", "StringValue": "all" }
+  ],
+  "Criterion": []   // SD 版本过滤可选，留空即可
+}
+```
+
+- `StringValue` 取 `Checkpoint` / `LoRA` / `VAE`
+- 响应 `Data.Model.Models[]`，每个模型带 `MuseInfo.versions[]`：
+  `{id(=提交用 modelVersionId), modelVersion:{modelUrl, versionName, triggerWords}, coverImages:[{url}], stableDiffusionVersion, stableDiffusionSubVersion}`
+  以及模型全名 `MuseInfo.model.modelName`（org/name）
+- `triggerWords` 可能是字符串 `"[]"` 或 JSON 数组文本，解析见 `ModelItem.triggerWordsOf()`
+- 该接口请求体字段稳定（无易变枚举），作为模型列表的首选路径
+
+**降级链**（`ModelScopeApi.modelList()`）：dolphin 失败 → muse/model/list → 都失败回退本地磁盘缓存
+（`ModelCacheStore`，SharedPreferences `model_cache`，24 小时过期，只在无关键词时写入）。
+缓存命中时 UI 用 info 提示，不报错。
+
+### 3.3b 模型列表 —— 降级接口 muse/model/list
 
 ```jsonc
 {
-  "modelType": "Checkpoint" | "LoRA" | "VAE",
+  "modelType": ["Checkpoint"] | ["LoRA"] | ["VAE"],
   "modelName": "搜索关键词",
-  "modelHubType": "",
-  "stableDiffusionVersions": ["all"],
+  "stableDiffusionVersions": ["FLUX_1", "FLUX_2", "SD_XL", ...],
+  "stableDiffusionSubVersions": ["FLUX_1", "FLUX_2", "SD_XL", ...],
   "syncStatus": "MUSE_FINISHED",
   "canAccess": false,
+  "supportAigcInference": true,
   "pageQuery": { "pageNumber": 1, "pageSize": 30 }
 }
 ```
+
+**`modelType` 必须是数组**：服务端 `ModelListRequest.modelType` 类型为 `List<ModelType>`；传字符串会报
+`MismatchedInputException: Cannot deserialize value of type ArrayList<ModelType> from String value`。
+
+**`modelHubType` 不要传**：传空串报 `Cannot coerce empty String ("")`；传 `ALL`/`MY` 报业务错误
+40218「模型类型错误」（2026-12 浏览器实测，与 defaultTemplate 枚举记录不符，以实测为准）；省略该字段可通过。
+
+**`stableDiffusionVersions` 必须是枚举数组**：`"all"` 是页面 UI 的「全部版本」选项，发请求前会被替换为
+具体枚举值。可取 `GET /api/v1/muse/predict/defaultTemplateV2` 的 `IMAGE.supportSDVersionList[].value`
+（28 个，去重）全量传入；直接发 `["all"]` 会报 `Cannot deserialize value of type StableDiffusionVersion from String "all"`。
+
+**场景标志必填**：生图传 `supportAigcInference:true`（训练传 `supportAigcTrain:true`），来自页面 `fe` 函数。
+同时 `stableDiffusionSubVersions` 也要带上（与 `stableDiffusionVersions` 同值）。两者缺失会让服务端按错误场景校验，
+报业务错误 `[Model Exception] 模型类型错误`（code 40218，注意这不是 JSON 反序列化错误）。
+
+已知服务端 bug：全量版本查询可能撞上 `No enum constant StableDiffusionSubVersion.QWEN_IMAGE_EDIT_2512`
+（iBATIS 结果映射错误），这是服务端数据问题，客户端无法修复——所以才需要 dolphin 主接口 + 磁盘缓存兜底。
 
 `records[]` 结构：`{model:{id,modelName,showName,modelType}, modelVersion:{id,modelUrl,name,
 stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{url}]}}`。
@@ -109,7 +156,7 @@ stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{
 |---|---|
 | 提交失败 | 日志搜 `POST /api/v1/muse/predict/task/submit`，看 body 与完整响应 |
 | 提示未登录 | 日志搜 Cookie 名单是否含 `m_session_id`；重新登录 |
-| 模型列表空 | 看 `model/list` 响应，确认 `pageQuery/syncStatus` 参数齐全 |
+| 模型列表空 | 先看 `PUT /api/v1/dolphin/models` 响应（主接口），失败会降级 `model/list`；再失败回退 24h 磁盘缓存并 info 提示。日志搜 `modelList(` |
 | 进度卡住 | 看 `/task/status` 的 `status/progress` |
 | 历史参数没带全 | 看 `queryImagePredictDetail` 响应是否含 `submitPredictTaskRequest` |
 | 日志导出 | 顶栏 ☰ → 导出 → 系统分享 txt（token 已脱敏） |
