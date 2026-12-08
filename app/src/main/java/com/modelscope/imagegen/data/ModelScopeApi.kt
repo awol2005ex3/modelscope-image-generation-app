@@ -185,6 +185,7 @@ object ModelScopeApi {
     /**
      * 页面提交体（视频/图片同构）：
      * {
+     *   predictMode: "PROFESSIONAL", predictType: "TXT_2_IMG",   // 顶层必填，缺了报 40100「任务类型不能为空」
      *   paintingParams: {predictType:"TXT_2_IMG"},
      *   controlNetFullArgs: [],
      *   modelArgs: {checkpointModelVersionId, vaeModelVersionId, loraArgs:[{modelVersionId,scale}], checkpointShowInfo},
@@ -224,6 +225,8 @@ object ModelScopeApi {
             .put("loraArgs", loraArgs)
 
         return JSONObject()
+            .put("predictMode", "PROFESSIONAL")
+            .put("predictType", "TXT_2_IMG")
             .put("paintingParams", JSONObject().put("predictType", "TXT_2_IMG"))
             .put("controlNetFullArgs", JSONArray())
             .put("modelArgs", modelArgs)

@@ -120,6 +120,8 @@ stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{
 
 ```jsonc
 {
+  "predictMode": "PROFESSIONAL",
+  "predictType": "TXT_2_IMG",          // 顶层这两个必填，缺失报 40100「任务类型不能为空」
   "paintingParams": { "predictType": "TXT_2_IMG" },
   "controlNetFullArgs": [],
   "modelArgs": {
@@ -154,7 +156,7 @@ stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{
 
 | 症状 | 排查 |
 |---|---|
-| 提交失败 | 日志搜 `POST /api/v1/muse/predict/task/submit`，看 body 与完整响应 |
+| 提交失败 | 日志搜 `POST /api/v1/muse/predict/task/submit`，看 body 与完整响应；40100「任务类型不能为空」= 顶层 `predictMode`/`predictType` 缺失 |
 | 提示未登录 | 日志搜 Cookie 名单是否含 `m_session_id`；重新登录 |
 | 模型列表空 | 先看 `PUT /api/v1/dolphin/models` 响应（主接口），失败会降级 `model/list`；再失败回退 24h 磁盘缓存并 info 提示。日志搜 `modelList(` |
 | 进度卡住 | 看 `/task/status` 的 `status/progress` |
