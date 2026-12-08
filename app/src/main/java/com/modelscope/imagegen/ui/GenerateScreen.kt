@@ -279,6 +279,16 @@ fun GenerateScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
+                        Button(
+                            onClick = {
+                                seedText = "-1"
+                                vm.updateParams { p -> p.copy(seed = -1) }
+                                vm.persistParams()
+                            },
+                            modifier = Modifier.height(56.dp)
+                        ) {
+                            Text("随机", fontSize = 14.sp)
+                        }
                         IntDropdown(
                             label = "张数", value = state.params.imgCount, options = listOf(1, 2, 3, 4),
                             onSelect = { vm.updateParams { p -> p.copy(imgCount = it) }; vm.persistParams() },

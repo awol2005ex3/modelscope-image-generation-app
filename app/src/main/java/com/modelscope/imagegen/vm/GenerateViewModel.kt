@@ -263,7 +263,7 @@ class GenerateViewModel : ViewModel() {
                     versionId = item.versionId,
                     name = item.name,
                     versionName = item.versionName,
-                    weight = 0.6f,
+                    weight = 0.7f,
                     triggerWords = item.triggerWords,
                     cover = item.cover,
                     modelUrl = item.modelUrl,
