@@ -126,17 +126,21 @@ data class GalleryItem(
 ) {
     companion object {
         fun fromJson(o: JSONObject): GalleryItem {
-            val url = o.optString("url").ifBlank {
-                o.optString("imageUrl").ifBlank { o.optString("coverImageUrl") }
+            // 实测 records[] 根层只有 historyId 等，url/imageId/width/height 嵌在 image 子对象里
+            val img = o.optJSONObject("image")
+            fun pick(name: String): String =
+                o.optString(name).ifBlank { img?.optString(name).orEmpty() }
+            val url = pick("url").ifBlank {
+                pick("imageUrl").ifBlank { pick("coverImageUrl") }
             }
             return GalleryItem(
                 id = o.optString("id"),
-                imageId = o.optString("imageId"),
+                imageId = pick("imageId"),
                 historyId = o.optString("historyId"),
                 url = url,
-                width = o.optInt("width"),
-                height = o.optInt("height"),
-                createTime = o.optString("createTime").ifBlank { o.optString("gmtCreate") }
+                width = o.optInt("width").takeIf { it > 0 } ?: img?.optInt("width") ?: 0,
+                height = o.optInt("height").takeIf { it > 0 } ?: img?.optInt("height") ?: 0,
+                createTime = pick("createTime").ifBlank { o.optString("gmtCreate") }
             )
         }
     }

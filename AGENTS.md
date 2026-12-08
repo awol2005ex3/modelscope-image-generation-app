@@ -44,7 +44,7 @@
 | 模型列表（降级） | POST `/api/v1/muse/model/list` | 见 3.3b | `{records:[ModelRecord], pageNumber, totalRow}` |
 | 提交生图 | POST `/api/v1/muse/predict/task/submit` | 见 3.4 | `{taskId}` |
 | 任务状态 | GET `/api/v1/muse/predict/task/status?taskId=xxx` | — | `{status, progress:{percent,detail}, predictResult:{images:[{imageUrl}]}}`（页面 5s 轮询） |
-| 历史列表 | POST `/api/v1/muse/predict/queryHistoryList` | `{pageNumber, pageSize, predictMode:"PROFESSIONAL"}` | `{records:[{url,imageId,id,historyId,width,height,createTime}], totalPage}` |
+| 历史列表 | POST `/api/v1/muse/predict/queryHistoryList` | `{pageNumber, pageSize, predictMode:"PROFESSIONAL"}` | `{records:[{historyId, image:{imageUrl,imageId,width,height,...}}], totalPage}`（url/imageId/width/height 在 `image` 子对象内） |
 | 历史参数详情 | GET `/api/v1/muse/predict/queryImagePredictDetail?imageId=xxx`（或 `historyId`） | — | `{submitPredictTaskRequest, submitQuickPredictTaskRequest, imageUrl, modelVersionDtoList}` |
 
 状态值：`DEFAULT / PENDING / PROCESSING / UNDER_REVIEW / SUCCEED / FAILED / CANCELED`。
