@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.modelscope.imagegen.data.ApiException
 import com.modelscope.imagegen.data.AppServices
+import com.modelscope.imagegen.data.GalleryDownloader
 import com.modelscope.imagegen.data.GalleryItem
 import com.modelscope.imagegen.data.GenerateParams
 import com.modelscope.imagegen.data.LoraItem
@@ -41,6 +42,11 @@ data class UiState(
     val galleryLoading: Boolean = false,
     val galleryDeleting: Boolean = false,
     val galleryHasMore: Boolean = false,
+    // 勾选打包下载：进度文案 / 是否下载中 / 已生成的压缩包（供「再保存一次」「分享」）
+    val galleryDownloading: Boolean = false,
+    val galleryDownloadProgress: String = "",
+    val lastZipPath: String = "",
+    val lastZipSavedToDownloads: Boolean = false,
     val sdVersions: List<Pair<String, String>> = emptyList()
 )
 
@@ -583,6 +589,73 @@ class GenerateViewModel : ViewModel() {
         }
     }
 
+    /**
+     * 勾选打包下载：把选中历史图的原图下载下来打成 zip，并存入系统「下载」目录。
+     * 存不进去（低版本 Android / MediaStore 异常）时保留 zip 供 UI 走系统分享兜底。
+     * 原图直链无需 Cookie，具体见 GalleryDownloader 注释。
+     */
+    fun downloadGalleryImages(items: List<GalleryItem>) {
+        if (_state.value.galleryDownloading) return
+        if (items.isEmpty()) {
+            _state.update { it.copy(lastError = "请先勾选要下载的图片") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    galleryDownloading = true,
+                    galleryDownloadProgress = "准备中 0/${items.size}",
+                    lastError = null,
+                    info = null,
+                    lastZipPath = "",
+                    lastZipSavedToDownloads = false
+                )
+            }
+            try {
+                val outDir = java.io.File(AppServices.appContext.cacheDir, "gallery_zip")
+                val result = withContext(Dispatchers.IO) {
+                    GalleryDownloader.downloadAndZip(items, outDir) { done, total, name ->
+                        _state.update {
+                            it.copy(galleryDownloadProgress = "$done/$total · $name")
+                        }
+                    }
+                }
+                // 先尝试直接落盘到系统下载目录；失败也不删 zip，UI 里还能分享
+                val saved = withContext(Dispatchers.IO) {
+                    GalleryDownloader.saveToDownloads(
+                        AppServices.appContext, result.file, result.file.name
+                    )
+                }
+                val failTip = if (result.failCount > 0) "，${result.failCount} 张失败" else ""
+                _state.update {
+                    it.copy(
+                        galleryDownloading = false,
+                        galleryDownloadProgress = "",
+                        lastZipPath = result.file.absolutePath,
+                        lastZipSavedToDownloads = saved != null,
+                        info = if (saved != null) {
+                            "已打包 ${result.successCount} 张存入「下载」目录${failTip}"
+                        } else {
+                            "已打包 ${result.successCount} 张${failTip}，点「分享压缩包」保存"
+                        }
+                    )
+                }
+                LogStore.i(TAG, "打包下载完成: 成功=${result.successCount} 失败=${result.failCount} 存下载目录=${saved != null}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Exception) {
+                LogStore.e(TAG, "勾选打包下载失败", t)
+                _state.update {
+                    it.copy(
+                        galleryDownloading = false,
+                        galleryDownloadProgress = "",
+                        lastError = "打包下载失败: ${t.message}"
+                    )
+                }
+            }
+        }
+    }
+
     /** 把某张历史图的完整参数灌回表单（含 6 个 LoRA 权重） */
     fun loadParamsFromHistory(item: GalleryItem) {
         viewModelScope.launch {
@@ -620,6 +693,11 @@ class GenerateViewModel : ViewModel() {
     }
 
     fun clearError() = _state.update { it.copy(lastError = null, info = null) }
+
+    /** 缓存压缩包被系统清理后，提示用户重新打包 */
+    fun notifyZipExpired() = _state.update {
+        it.copy(info = "压缩包已被系统清理，请重新勾选打包")
+    }
 
     companion object {
         private const val TAG = "VM"
