@@ -78,6 +78,19 @@ fun GalleryScreen(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item {
+                        if (state.galleryHasMore) {
+                            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center) {
+                                Button(onClick = { vm.loadGallery(reset = false) }) { Text("加载更多") }
+                            }
+                        }
+                        if (state.gallery.isNotEmpty()) {
+                            TextButton(
+                                onClick = { vm.loadGallery(reset = true) },
+                                modifier = Modifier.fillMaxWidth().padding(8.dp)
+                            ) { Text("刷新") }
+                        }
+                    }
                     itemsIndexed(
                         state.gallery,
                         // 部分历史记录 id/url 均为空，必须用 index 兜底，否则空 key 撞车闪退
@@ -123,18 +136,7 @@ fun GalleryScreen(
                         }
                     }
                 }
-                item {
-                    if (state.galleryHasMore) {
-                        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center) {
-                            Button(onClick = { vm.loadGallery(reset = false) }) { Text("加载更多") }
-                        }
-                    } else if (state.gallery.isNotEmpty()) {
-                        TextButton(
-                            onClick = { vm.loadGallery(reset = true) },
-                            modifier = Modifier.fillMaxWidth().padding(8.dp)
-                        ) { Text("刷新") }
-                    }
-                }
+
                 }
             }
         }
