@@ -24,6 +24,8 @@
 
 分析来源：`https://www.modelscope.cn/aigc/image-generation?tab=advanced` 的 route chunk
 `index-B3m15rbx.js` 动态加载的 `esm-Dc9WyQFu.js`（2.4MB），以及公开接口实测。
+站点 2026-12 已重新部署，新 bundle 为 `aigc-CUy04m1j.js`（接口定义）、`index-BUFIszW_.js`（图库/删除调用方），
+通过 Chrome DevTools 抓取 `manifest-782e45bf.js` + 逐个 fetch chunk 搜索端点确认；删除接口已真机验证通过。
 
 ### 3.1 域名 / 请求约定
 
@@ -47,6 +49,7 @@
 | 历史列表 | POST `/api/v1/muse/predict/queryHistoryList` | `{pageNumber, pageSize, predictMode:"PROFESSIONAL"}` | `{records:[{historyId, image:{imageUrl,imageId,width,height,...}}], totalPage}`（url/imageId/width/height 在 `image` 子对象内） |
 | 历史参数详情 | GET `/api/v1/muse/predict/queryImagePredictDetail?imageId=xxx`（或 `historyId`） | — | `{submitPredictTaskRequest, submitQuickPredictTaskRequest, imageUrl, modelVersionDtoList}`（实测 dto 是扁平 `{modelUrl, versionId}`，没有名字和封面） |
 | 模型详情（中文名/封面） | GET `/api/v1/models/{org}/{name}` | — | `{ChineseName, MuseInfo:{versions:[{id(=modelVersionId), coverImages:[{url}]}]}}`（公开接口，页面模型卡片同源；从 `modelscope://org/name?revision=x` 取 org/name） |
+| 批量删除历史图 | POST `/api/v1/muse/image/batchDelete` | `{imageIdList:[28789230,...]}`（单次≤50，需登录） | 内层 `data.isDeleted=true` 即成功（页面同时兼容外层 `Data.data.isDeleted`） |
 
 状态值：`DEFAULT / PENDING / PROCESSING / UNDER_REVIEW / SUCCEED / FAILED / CANCELED`。
 `SUCCEED/FAILED/CANCELED` 为终态；成功时 `predictResult.images[].imageUrl` 即结果图。
@@ -156,6 +159,13 @@ stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{
 交给 `setInferenceParams` 事件回填表单，`modelVersionDtoList` 用于补全 LoRA 名称/封面。
 本 app 在 `ModelScopeApi.paramsFromDetail()` 里做同样的事。
 
+删除历史图（2026-12 页面 chunk `index-BUFIszW_.js` / `aigc-CUy04m1j.js` 实测）：
+页面图库数据来自 `POST /api/v1/muse/image/list`（`Data.data.images.records[].id`，数值型），
+批量删除把选中项的 `id` 组成 `imageIdList` 提交，单次最多 50 张，确认文案「删除后不可恢复，请谨慎操作」。
+该 `id` 与 `queryHistoryList` 的 `image.imageId` 是同一个数值（实测均为 28789230），
+所以本 app 用 `GalleryItem.imageId` 调 `batchDelete`（只删一张也走批量接口），
+成功判定 `data.isDeleted=true`；响应包络可能随站点改版变化，日志搜 `batchDelete` 排查。
+
 ## 4. 排障
 
 | 症状 | 排查 |
@@ -165,4 +175,5 @@ stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{
 | 模型列表空 | 先看 `PUT /api/v1/dolphin/models` 响应（主接口），失败会降级 `model/list`；再失败回退 24h 磁盘缓存并 info 提示。日志搜 `modelList(` |
 | 进度卡住 | 看 `/task/status` 的 `status/progress` |
 | 历史参数没带全 | 看 `queryImagePredictDetail` 响应是否含 `submitPredictTaskRequest` |
+| 删除历史图失败 | 日志搜 `POST /api/v1/muse/image/batchDelete`（body `imageIdList`）与 `删除历史图片`；服务端返回 `data.isDeleted=true` 才视为成功；确认用的是 `image.imageId` 而不是 `historyId` |
 | 日志导出 | 顶栏 ☰ → 导出 → 系统分享 txt（token 已脱敏） |

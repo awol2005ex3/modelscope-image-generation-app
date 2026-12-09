@@ -39,6 +39,7 @@ data class UiState(
     val info: String? = null,
     val gallery: List<GalleryItem> = emptyList(),
     val galleryLoading: Boolean = false,
+    val galleryDeleting: Boolean = false,
     val galleryHasMore: Boolean = false,
     val sdVersions: List<Pair<String, String>> = emptyList()
 )
@@ -541,6 +542,43 @@ class GenerateViewModel : ViewModel() {
             } catch (t: Exception) {
                 LogStore.e(TAG, "图库加载失败", t)
                 _state.update { it.copy(galleryLoading = false, lastError = "图库加载失败: ${t.message}") }
+            }
+        }
+    }
+
+    /**
+     * 删除单张历史图片。页面批量删除接口的 imageIdList 用的就是 imageId
+     * （与 queryHistoryList 的 image.imageId 同一数值），这里只删一张也走同一接口。
+     */
+    fun deleteGalleryImage(item: GalleryItem) {
+        if (_state.value.galleryDeleting) return
+        val id = item.imageId.ifBlank { item.id }.filter { it.isDigit() }.toLongOrNull()
+        if (id == null || id == 0L) {
+            _state.update { it.copy(lastError = "该记录没有可删除的图片ID") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(galleryDeleting = true, lastError = null, info = null) }
+            try {
+                val ok = withContext(Dispatchers.IO) { ModelScopeApi.deleteImages(listOf(id), session) }
+                if (ok) {
+                    _state.update { s ->
+                        s.copy(
+                            gallery = s.gallery.filterNot {
+                                it.imageId == item.imageId && it.historyId == item.historyId
+                            },
+                            info = "已删除历史图片（ID=$id）"
+                        )
+                    }
+                    LogStore.i(TAG, "删除历史图片成功 id=$id")
+                } else {
+                    _state.update { it.copy(lastError = "删除失败，服务端未确认，请查看日志") }
+                }
+            } catch (t: Exception) {
+                LogStore.e(TAG, "删除历史图片失败 id=$id", t)
+                _state.update { it.copy(lastError = "删除失败: ${t.message}") }
+            } finally {
+                _state.update { it.copy(galleryDeleting = false) }
             }
         }
     }

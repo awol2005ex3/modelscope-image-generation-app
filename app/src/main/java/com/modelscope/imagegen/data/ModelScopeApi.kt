@@ -328,6 +328,23 @@ object ModelScopeApi {
     }
 
     /**
+     * 批量删除历史图片：POST /api/v1/muse/image/batchDelete
+     * 页面 index-BUFIszW_.js 的 batchDeleteImage 把选中项的 id（即 imageId）组成数组提交，
+     * 单次最多 50 张；响应 Data.data.isDeleted=true 视为成功（页面同时兼容旧包络）。
+     */
+    fun deleteImages(imageIds: List<Long>, session: SessionStore): Boolean {
+        if (imageIds.isEmpty()) return false
+        val arr = JSONArray()
+        imageIds.forEach { arr.put(it) }
+        val env = ApiClient.post("/api/v1/muse/image/batchDelete", JSONObject().put("imageIdList", arr), session)
+        // ApiClient 已拆掉外层，返回的是 Data；两种包络都兼容，避免站点改版后误报失败
+        val deleted = env.optJSONObject("data")?.optBoolean("isDeleted") == true ||
+            env.optBoolean("isDeleted")
+        if (!deleted) LogStore.w(TAG, "删除响应未确认 isDeleted: ${ApiClient.truncate(env.toString(), 500)}")
+        return deleted
+    }
+
+    /**
      * GET queryImagePredictDetail?imageId=xxx（或 historyId=xxx）
      * 返回 {submitPredictTaskRequest, submitQuickPredictTaskRequest, imageUrl, modelVersionDtoList}
      * —— 这是页面「加载历史参数」用的接口，字段比图库列表全。
