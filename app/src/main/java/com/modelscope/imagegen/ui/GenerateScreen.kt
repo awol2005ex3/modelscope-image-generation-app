@@ -192,7 +192,7 @@ fun GenerateScreen(
 
             SectionTitle("底模 (Checkpoint)")
             OutlinedButton(
-                onClick = { pickerType = "Checkpoint"; vm.loadModels("Checkpoint", "") },
+                onClick = { vm.clearError(); pickerType = "Checkpoint"; vm.loadModels("Checkpoint", "") },
                 modifier = Modifier.fillMaxWidth().height(56.dp)
             ) {
                 Text(
@@ -226,7 +226,8 @@ fun GenerateScreen(
                         if (index < state.params.loras.lastIndex) HorizontalDivider()
                     }
                     OutlinedButton(
-                        onClick = { pickerType = "LoRA"; vm.loadModels("LoRA", "") },
+                        // LoRA 数量大，改为「输入关键词 + 点搜索」后才拉列表
+                        onClick = { vm.clearError(); vm.clearModelList("LoRA"); pickerType = "LoRA" },
                         modifier = Modifier.fillMaxWidth().height(52.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null)
@@ -364,6 +365,7 @@ fun GenerateScreen(
             type = pickerType,
             items = if (pickerType == "Checkpoint") state.ckptList else state.loraList,
             loading = state.loadingModels,
+            error = state.lastError,
             onSearch = { keyword -> vm.loadModels(pickerType, keyword) },
             onSelect = { item ->
                 if (pickerType == "Checkpoint") vm.selectCheckpoint(item) else vm.addLora(item)
@@ -519,10 +521,14 @@ private fun SliderRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModelPickerSheet(
-    type: String, items: List<ModelItem>, loading: Boolean,
+    type: String, items: List<ModelItem>, loading: Boolean, error: String?,
     onSearch: (String) -> Unit, onSelect: (ModelItem) -> Unit, onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    // LoRA 必须带关键词搜索后才展示列表；底模保留「打开即列出」的行为
+    val requireKeyword = type != "Checkpoint"
+    var searched by remember { mutableStateOf(false) }
+    val showList = !requireKeyword || searched
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().height(560.dp).padding(horizontal = 16.dp),
@@ -541,25 +547,55 @@ private fun ModelPickerSheet(
                     placeholder = { Text("搜索 ${if (type == "Checkpoint") "底模" else "LoRA"} 名称") },
                     singleLine = true, modifier = Modifier.weight(1f).height(56.dp)
                 )
-                Button(onClick = { onSearch(query) }, modifier = Modifier.height(56.dp)) {
+                Button(
+                    onClick = {
+                        onSearch(query.trim())
+                        searched = true
+                    },
+                    enabled = !requireKeyword || query.isNotBlank(),
+                    modifier = Modifier.height(56.dp)
+                ) {
                     Icon(Icons.Default.Refresh, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("搜索")
                 }
+            }
+            if (requireKeyword && !searched) {
+                Text(
+                    "输入 LoRA 关键词后点「搜索」才会加载列表（如 anime、pixel、风格名）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
             if (loading) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center) {
                     CircularProgressIndicator()
                 }
             }
+            // 错误提示放在面板内，否则被弹窗挡住看不到
+            error?.let { err ->
+                Text(
+                    err,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
             Column(
                 Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (!loading && items.isEmpty()) {
-                    Text("列表为空，点「搜索」加载", color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(16.dp))
+                if (showList) {
+                    if (!loading && items.isEmpty()) {
+                        Text(
+                            if (requireKeyword) "没有匹配的模型，换个关键词试试" else "列表为空，点「搜索」加载",
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
                 }
-                items.forEach { item ->
+                if (showList) items.forEach { item ->
                     androidx.compose.material3.Surface(
                         onClick = {
                             onSelect(item)

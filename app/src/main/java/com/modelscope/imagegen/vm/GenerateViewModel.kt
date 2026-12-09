@@ -184,6 +184,13 @@ class GenerateViewModel : ViewModel() {
 
     // ---------- 模型 ----------
 
+    /** 清空指定类型的模型列表（打开 LoRA 面板时先清一次，避免展示上一次的搜索结果） */
+    fun clearModelList(type: String) {
+        _state.update {
+            if (type == "Checkpoint") it.copy(ckptList = emptyList()) else it.copy(loraList = emptyList())
+        }
+    }
+
     fun loadModels(type: String, keyword: String) {
         if (!session.isLoggedIn) return
         viewModelScope.launch {
@@ -220,8 +227,11 @@ class GenerateViewModel : ViewModel() {
                 LogStore.i(TAG, "模型列表 $type '$keyword' -> ${list.size}")
             } catch (t: Exception) {
                 LogStore.e(TAG, "模型列表加载失败 $type", t)
-                // 网站接口随时可能变：有 24 小时内的磁盘缓存就回退并提示，没有才报错
-                val cached = withContext(Dispatchers.IO) { AppServices.modelCache.load(type) }
+                // 网站接口随时可能变：无关键词的整表请求有 24 小时磁盘缓存可回退；
+                // 带关键词的搜索回退整表缓存会给出不相关结果，所以只报错
+                val cached = if (keyword.isBlank()) {
+                    withContext(Dispatchers.IO) { AppServices.modelCache.load(type) }
+                } else null
                 _state.update {
                     if (!cached.isNullOrEmpty()) {
                         if (type == "Checkpoint") {
