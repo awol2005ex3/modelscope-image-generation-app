@@ -124,6 +124,26 @@ data class GenerateParams(
     val advanced: Boolean = false
 )
 
+/**
+ * 魔粒余额 —— 来自 /openapi/v1/magicubes/balance，和页面右上角 Magic Cube 弹窗同源。
+ * availableBalance 是真正可用来生图的额度，frozenAmount 为冻结中的部分。
+ */
+data class MagicBalance(
+    val totalBalance: Long,
+    val availableBalance: Long,
+    val frozenAmount: Long,
+    val isDisabled: Boolean
+) {
+    companion object {
+        fun fromJson(o: JSONObject): MagicBalance = MagicBalance(
+            totalBalance = o.optLong("total_balance"),
+            availableBalance = o.optLong("available_balance"),
+            frozenAmount = o.optLong("frozen_amount"),
+            isDisabled = o.optBoolean("is_disabled")
+        )
+    }
+}
+
 /** 历史图片条目 —— 来自 /api/v1/muse/predict/queryHistoryList */
 data class GalleryItem(
     val id: String,

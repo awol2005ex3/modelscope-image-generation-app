@@ -9,6 +9,7 @@ import com.modelscope.imagegen.data.GalleryItem
 import com.modelscope.imagegen.data.GenerateParams
 import com.modelscope.imagegen.data.LoraItem
 import com.modelscope.imagegen.data.LoraMeta
+import com.modelscope.imagegen.data.MagicBalance
 import com.modelscope.imagegen.data.ModelItem
 import com.modelscope.imagegen.data.ModelScopeApi
 import com.modelscope.imagegen.data.TaskInfo
@@ -47,7 +48,10 @@ data class UiState(
     val galleryDownloadProgress: String = "",
     val lastZipPath: String = "",
     val lastZipSavedToDownloads: Boolean = false,
-    val sdVersions: List<Pair<String, String>> = emptyList()
+    val sdVersions: List<Pair<String, String>> = emptyList(),
+    // 魔粒余额：登录后在生成页显示可用额度，提交生图后自动刷新
+    val balance: MagicBalance? = null,
+    val balanceLoading: Boolean = false
 )
 
 class GenerateViewModel : ViewModel() {
@@ -69,6 +73,7 @@ class GenerateViewModel : ViewModel() {
         if (session.isLoggedIn) {
             loadModels("Checkpoint", "")
             resumeRunningTask()
+            loadBalance()
         }
     }
 
@@ -81,11 +86,32 @@ class GenerateViewModel : ViewModel() {
         loadModels("Checkpoint", "")
         restoreFromHistoryIfNeeded()
         resumeRunningTask()
+        loadBalance()
     }
 
     fun onLogout() {
         session.clear()
-        _state.update { it.copy(loggedIn = false) }
+        _state.update { it.copy(loggedIn = false, balance = null) }
+    }
+
+    /**
+     * 拉取魔粒余额。余额接口失败不影响生图主流程，只记日志，UI 保留上一次结果。
+     * 登录入口、提交成功后和手动点击刷新都会走这里。
+     */
+    fun loadBalance() {
+        if (!session.isLoggedIn) return
+        viewModelScope.launch {
+            _state.update { it.copy(balanceLoading = true) }
+            try {
+                val b = withContext(Dispatchers.IO) { ModelScopeApi.magicCubeBalance(session) }
+                _state.update { it.copy(balance = b, balanceLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Exception) {
+                LogStore.w(TAG, "魔粒余额获取失败: ${t.message}")
+                _state.update { it.copy(balanceLoading = false) }
+            }
+        }
     }
 
     // ---------- 参数 ----------
@@ -445,6 +471,8 @@ class GenerateViewModel : ViewModel() {
                 val taskId = withContext(Dispatchers.IO) { ModelScopeApi.submit(payload, session) }
                 _state.update { it.copy(submitting = false, info = "任务已提交: $taskId") }
                 paramsStore.lastTaskId = taskId
+                // 魔粒在提交时扣减，立即刷新余额
+                loadBalance()
                 watchTask(taskId)
             } catch (t: Exception) {
                 LogStore.e(TAG, "提交失败", t)
@@ -484,6 +512,8 @@ class GenerateViewModel : ViewModel() {
                     failCount = 0
                     _state.update { it.copy(task = task) }
                     if (task.isFinished) {
+                        // 任务结束再刷一次，覆盖扣费延迟到账的情况
+                        loadBalance()
                         if (task.isSucceed && task.imageUrls.isNotEmpty()) {
                             _state.update {
                                 it.copy(

@@ -22,6 +22,28 @@ object ModelScopeApi {
         return data.optJSONObject("IMAGE")
     }
 
+    // ---------- 魔粒余额 ----------
+    /**
+     * 页面右上角 Magic Cube 的余额：GET /openapi/v1/magicubes/balance。
+     * 两点与本项目其它接口不同：
+     *  1. 路径不在 /api/v1/muse 前缀下，fullUrl 会误拼，这里必须传完整 URL；
+     *  2. 响应是 {success, request_id, data:{...}}，没有站点常见的 {Code, Data} 外层，
+     *     ApiClient 拆包后 data 仍在内层。
+     * 未登录返回 HTTP 401 / InvalidAuthentication，由调用方静默处理。
+     */
+    fun magicCubeBalance(session: SessionStore): MagicBalance {
+        val url = ApiClient.HOST + "/openapi/v1/magicubes/balance"
+        val env = ApiClient.get(url, session = session)
+        val data = env.optJSONObject("data")
+            ?: throw ApiException(-1, "余额响应缺少 data: ${ApiClient.truncate(env.toString(), 300)}")
+        LogStore.d(
+            TAG, "魔粒余额: 总=${data.optLong("total_balance")} " +
+                "可用=${data.optLong("available_balance")} 冻结=${data.optLong("frozen_amount")} " +
+                "禁用=${data.optBoolean("is_disabled")}"
+        )
+        return MagicBalance.fromJson(data)
+    }
+
     // ---------- 模型列表 ----------
     /**
      * 从公开默认配置取所有 SD 版本枚举值。

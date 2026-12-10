@@ -303,6 +303,70 @@ fun GenerateScreen(
                 }
             }
 
+            if (state.loggedIn) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    onClick = { vm.loadBalance() }
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            val balance = state.balance
+                            when {
+                                balance != null -> {
+                                    Text(
+                                        "可用魔粒 ${balance.availableBalance}",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        "总额 ${balance.totalBalance}" +
+                                            if (balance.frozenAmount > 0) " · 冻结 ${balance.frozenAmount}" else "",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
+                                    )
+                                    if (balance.isDisabled) {
+                                        Text(
+                                            "账号当前因违规无法使用魔粒",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                                state.balanceLoading -> Text(
+                                    "魔粒余额加载中…",
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                else -> Text(
+                                    "魔粒余额获取失败，点击重试",
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                        if (state.balanceLoading) {
+                            CircularProgressIndicator(
+                                Modifier.size(20.dp), strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "刷新魔粒余额",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
             Button(
                 onClick = { vm.submit() },
                 enabled = !state.submitting && state.loggedIn,

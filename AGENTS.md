@@ -50,6 +50,7 @@
 | 历史参数详情 | GET `/api/v1/muse/predict/queryImagePredictDetail?imageId=xxx`（或 `historyId`） | — | `{submitPredictTaskRequest, submitQuickPredictTaskRequest, imageUrl, modelVersionDtoList}`（实测 dto 是扁平 `{modelUrl, versionId}`，没有名字和封面） |
 | 模型详情（中文名/封面） | GET `/api/v1/models/{org}/{name}` | — | `{ChineseName, MuseInfo:{versions:[{id(=modelVersionId), coverImages:[{url}]}]}}`（公开接口，页面模型卡片同源；从 `modelscope://org/name?revision=x` 取 org/name） |
 | 批量删除历史图 | POST `/api/v1/muse/image/batchDelete` | `{imageIdList:[28789230,...]}`（单次≤50，需登录） | 内层 `data.isDeleted=true` 即成功（页面同时兼容外层 `Data.data.isDeleted`） |
+| 魔粒余额 | GET `/openapi/v1/magicubes/balance` | —（需登录 Cookie） | `{success, request_id, data:{total_balance, available_balance, frozen_amount, is_disabled}}`（见 3.6） |
 
 状态值：`DEFAULT / PENDING / PROCESSING / UNDER_REVIEW / SUCCEED / FAILED / CANCELED`。
 `SUCCEED/FAILED/CANCELED` 为终态；成功时 `predictResult.images[].imageUrl` 即结果图。
@@ -166,6 +167,36 @@ stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{
 所以本 app 用 `GalleryItem.imageId` 调 `batchDelete`（只删一张也走批量接口），
 成功判定 `data.isDeleted=true`；响应包络可能随站点改版变化，日志搜 `batchDelete` 排查。
 
+### 3.6 魔粒余额（2026-12 Chrome DevTools 实测）
+
+页面右上方 Magic Cube 按钮上的数字来自 `aigc-zVfxej0z.js` 的 `C()`：
+`GET https://www.modelscope.cn/openapi/v1/magicubes/balance`（baseURL `${c}/openapi`，路径 `/v1/magicubes/balance`）。
+注意**不在 `/api/v1/muse` 前缀下**，`ApiClient.fullUrl` 会误拼，调用时必须传完整 URL。
+
+实测响应（登录态 Cookie）：
+
+```jsonc
+{
+  "success": true,
+  "request_id": "...",
+  "data": {
+    "total_balance": 1304,        // 总额
+    "available_balance": 1154,    // 可实际用于生图的额度（UI 显示这个）
+    "frozen_amount": 150,         // 冻结中
+    "is_disabled": false          // true = 账号违规，不能用魔粒
+  }
+}
+```
+
+响应没有站点常见的 `{Code, Data}` 外层，`ApiClient` 拆包后 `data` 仍在内层，
+`ModelScopeApi.magicCubeBalance()` 取 `env.optJSONObject("data")` 解析。
+未登录返回 HTTP 401 + `{success:false, code:"InvalidAuthentication"}`，不弹全局错误，只记日志。
+其它相关接口（暂未接入）：`/openapi/v1/magicubes/earn/rules`（每日任务）、
+`/openapi/v1/magicubes/spend/rates`（按模型/场景的消耗费率）、`/openapi/v1/magicubes/transactions`（流水）。
+
+刷新时机：登录成功、进入生成页、提交生图成功、任务结束后，以及点击余额卡片手动刷新。
+魔粒在**提交时**扣减，所以提交后立刻刷一次；任务结束再刷一次兜住延迟到账。
+
 ## 4. 排障
 
 | 症状 | 排查 |
@@ -176,4 +207,5 @@ stableDiffusionVersion,stableDiffusionSubVersion,triggerWords,firstCoverImage:[{
 | 进度卡住 | 看 `/task/status` 的 `status/progress` |
 | 历史参数没带全 | 看 `queryImagePredictDetail` 响应是否含 `submitPredictTaskRequest` |
 | 删除历史图失败 | 日志搜 `POST /api/v1/muse/image/batchDelete`（body `imageIdList`）与 `删除历史图片`；服务端返回 `data.isDeleted=true` 才视为成功；确认用的是 `image.imageId` 而不是 `historyId` |
+| 魔粒余额不显示 | 日志搜 `魔粒余额`；确认请求 URL 是 `/openapi/v1/magicubes/balance`（不是 `/api/v1/muse/...`）；401 = 未登录或 Cookie 失效 |
 | 日志导出 | 顶栏 ☰ → 导出 → 系统分享 txt（token 已脱敏） |
