@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -47,6 +49,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.modelscope.imagegen.data.AppServices
@@ -73,6 +77,8 @@ fun GalleryScreen(
     // 多选打包下载：勾选状态用行的稳定 key 保存，翻页/刷新后不串位
     var multiSelect by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 大图预览：记下标号以便在已加载列表内翻页；加载参数仍由文字区触发
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(Unit) { vm.loadGallery(reset = true) }
 
@@ -232,8 +238,10 @@ fun GalleryScreen(
                                             .height(220.dp)
                                             .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                                            // 多选模式下点图片也是勾选，避免误触加载参数
-                                            .clickable(enabled = multiSelect) { toggle(index, item) }
+                                            // 多选时点图勾选，普通模式点图看大图；加载参数只走文字区
+                                            .clickable {
+                                                if (multiSelect) toggle(index, item) else previewIndex = index
+                                            }
                                     )
                                 }
                                 Row(
@@ -263,7 +271,7 @@ fun GalleryScreen(
                                         )
                                         Text(
                                             if (multiSelect) "${item.width}×${item.height} · 点此勾选"
-                                            else "${item.width}×${item.height} · 点此加载参数",
+                                            else "${item.width}×${item.height} · 点图看大图 / 点此加载参数",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.outline
                                         )
@@ -283,6 +291,52 @@ fun GalleryScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            previewIndex?.let { idx ->
+                val url = state.gallery.getOrNull(idx)?.url
+                if (!url.isNullOrBlank()) Dialog(
+                    onDismissRequest = { previewIndex = null },
+                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    Box(
+                        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                            .clickable { previewIndex = null },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = AppServices.imageRequest(url),
+                            contentDescription = "历史图片大图",
+                            imageLoader = AppServices.imageLoader,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(16.dp)
+                        )
+                        IconButton(
+                            onClick = { previewIndex = null },
+                            modifier = Modifier.align(Alignment.TopEnd).size(52.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭预览")
+                        }
+                        // 翻页只在已加载的图库范围内，到了边界按钮置灰
+                        Row(
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            IconButton(
+                                onClick = { previewIndex = idx - 1 },
+                                enabled = idx > 0,
+                                modifier = Modifier.size(52.dp)
+                            ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一张") }
+                            Text("${idx + 1}/${state.gallery.size}", color = MaterialTheme.colorScheme.onBackground)
+                            IconButton(
+                                onClick = { previewIndex = idx + 1 },
+                                enabled = idx < state.gallery.size - 1,
+                                modifier = Modifier.size(52.dp)
+                            ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一张") }
                         }
                     }
                 }
